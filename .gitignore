@@ -1,0 +1,25 @@
+# Entorno virtual
+venv/
+
+# Base de datos vectorial
+output/chroma_db/
+
+# Corpus y datos generados (archivos grandes)
+output/
+
+# Modelos descargados
+~/.cache/
+
+# Variables de entorno y claves
+.env
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# macOS
+.DS_Store
+
+# Logs
+*.log
