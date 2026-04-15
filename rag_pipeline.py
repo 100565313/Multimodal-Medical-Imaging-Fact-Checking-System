@@ -18,6 +18,9 @@ import json
 from pathlib import Path
 from dataclasses import dataclass, asdict
 
+from dotenv import load_dotenv
+load_dotenv(override=True)
+
 import chromadb
 from chromadb.config import Settings
 from sentence_transformers import SentenceTransformer
@@ -204,21 +207,33 @@ class FactCheckPipeline:
 
         return chunks, scores
 
-    # ── Step 2: Generate ──────────────────────────────────────────────
+# ── Step 2: Generate ──────────────────────────────────────────────
 
     def generate(self, claim: str, chunks: list[dict]) -> str:
         user_prompt = build_user_prompt(claim, chunks)
-        
-        client = ollama.Client(host=self.ollama_url)
-        
+
+        # Prepare headers only if API key exists
+        headers = {}
+        if self.ollama_api_key:
+            headers["X-API-KEY"] = self.ollama_api_key
+
+        client = ollama.Client(
+            host=self.ollama_url,
+            headers=headers if headers else None,
+        )
+
         response = client.chat(
             model=self.llm_model,
             messages=[
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user",   "content": user_prompt},
             ],
-            options={"temperature": LLM_TEMPERATURE},
+            options={
+                "temperature": LLM_TEMPERATURE,
+                "num_predict": LLM_MAX_TOKENS,
+            },
         )
+
         return response["message"]["content"]
 
     # ── Step 3: Verify (full pipeline) ────────────────────────────────
