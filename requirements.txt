@@ -1,3 +1,22 @@
+# ── Corpus collection ─────────────────────────────────────────────────
 requests==2.31.0
 beautifulsoup4==4.12.3
 urllib3==2.2.1
+
+# ── Chunking + Embeddings + Vector Store ──────────────────────────────
+sentence-transformers==3.3.1
+chromadb==0.6.3
+tqdm==4.67.1
+
+# ── LLM / Ollama ──────────────────────────────────────────────────────
+ollama
+
+# ── Frontend ──────────────────────────────────────────────────────────
+streamlit
+
+# ── Environment ───────────────────────────────────────────────────────
+python-dotenv
+
+# ── Deep Learning backend ─────────────────────────────────────────────
+torch>=2.0.0
+transformers==4.47.1
