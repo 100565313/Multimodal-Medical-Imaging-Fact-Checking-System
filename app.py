@@ -1,0 +1,331 @@
+"""
+app.py — Streamlit frontend for the Medical CT Fact-Checking RAG system.
+
+Run with:
+    streamlit run app.py
+
+Requirements: all packages in requirements.txt must be installed.
+The ChromaDB index must exist at output/chroma_db/ (run build_index.py first).
+"""
+
+import streamlit as st
+from rag_pipeline import FactCheckPipeline
+
+# ── Page config ───────────────────────────────────────────────────────
+st.set_page_config(
+    page_title="MedCheck — CT Imaging Fact Checker",
+    page_icon="🔬",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# ── Custom CSS ────────────────────────────────────────────────────────
+st.markdown("""
+<style>
+@import url('https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Mono:wght@400;500&family=Inter:wght@300;400;500;600&display=swap');
+
+html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
+
+#MainMenu, footer, header { visibility: hidden; }
+.block-container { padding-top: 2rem; padding-bottom: 3rem; }
+
+.medcheck-header { display: flex; align-items: baseline; gap: 16px; margin-bottom: 0.25rem; }
+.medcheck-title { font-family: 'DM Serif Display', serif; font-size: 2.6rem; font-weight: 400; color: #0f172a; letter-spacing: -0.02em; line-height: 1; }
+.medcheck-subtitle { font-size: 0.85rem; font-weight: 400; color: #64748b; letter-spacing: 0.08em; text-transform: uppercase; }
+.medcheck-divider { width: 100%; height: 1px; background: linear-gradient(90deg, #0f172a 0%, #e2e8f0 60%); margin: 1rem 0 2rem; }
+
+.verdict-card { border-radius: 12px; padding: 1.5rem 2rem; margin: 1.5rem 0; border-left: 5px solid; animation: fadeSlideIn 0.4s ease-out; }
+.verdict-true { background: #f0fdf4; border-color: #16a34a; }
+.verdict-false { background: #fff1f2; border-color: #e11d48; }
+.verdict-nei { background: #fffbeb; border-color: #d97706; }
+.verdict-error { background: #f8fafc; border-color: #94a3b8; }
+.verdict-label { font-family: 'DM Mono', monospace; font-size: 0.75rem; font-weight: 500; letter-spacing: 0.12em; text-transform: uppercase; margin-bottom: 0.4rem; }
+.verdict-true .verdict-label { color: #15803d; }
+.verdict-false .verdict-label { color: #be123c; }
+.verdict-nei .verdict-label { color: #b45309; }
+.verdict-main { font-family: 'DM Serif Display', serif; font-size: 2rem; font-weight: 400; line-height: 1.1; margin-bottom: 0.75rem; }
+.verdict-true .verdict-main { color: #14532d; }
+.verdict-false .verdict-main { color: #881337; }
+.verdict-nei .verdict-main { color: #78350f; }
+.verdict-explanation { font-size: 0.95rem; color: #374151; line-height: 1.7; }
+
+.evidence-item { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 1rem 1.25rem; margin-bottom: 0.75rem; font-size: 0.875rem; line-height: 1.6; color: #374151; position: relative; }
+.evidence-score { position: absolute; top: 0.75rem; right: 1rem; font-family: 'DM Mono', monospace; font-size: 0.7rem; padding: 2px 8px; border-radius: 20px; font-weight: 500; }
+.score-high { background: #dcfce7; color: #166534; }
+.score-mid { background: #fef9c3; color: #854d0e; }
+.score-low { background: #fee2e2; color: #9f1239; }
+.evidence-source { font-family: 'DM Mono', monospace; font-size: 0.7rem; color: #94a3b8; margin-top: 0.5rem; }
+.evidence-source a { color: #3b82f6; text-decoration: none; }
+.evidence-source a:hover { text-decoration: underline; }
+
+.section-header { font-family: 'DM Mono', monospace; font-size: 0.7rem; letter-spacing: 0.12em; text-transform: uppercase; color: #94a3b8; margin: 1.5rem 0 0.75rem; display: flex; align-items: center; gap: 8px; }
+.section-header::after { content: ''; flex: 1; height: 1px; background: #e2e8f0; }
+
+.reasoning-block { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 1rem 1.25rem; font-size: 0.875rem; line-height: 1.7; color: #475569; font-style: italic; }
+
+.stats-pill { display: inline-block; font-family: 'DM Mono', monospace; font-size: 0.72rem; background: #f1f5f9; color: #475569; padding: 3px 10px; border-radius: 20px; margin-right: 6px; }
+
+.history-item { border-bottom: 1px solid #f1f5f9; padding: 0.6rem 0; font-size: 0.85rem; display: flex; align-items: center; gap: 10px; }
+.hist-badge { font-size: 0.65rem; font-family: 'DM Mono', monospace; padding: 2px 7px; border-radius: 4px; white-space: nowrap; flex-shrink: 0; }
+.hist-true { background: #dcfce7; color: #166534; }
+.hist-false { background: #fee2e2; color: #9f1239; }
+.hist-nei { background: #fef9c3; color: #854d0e; }
+.hist-err { background: #f1f5f9; color: #64748b; }
+
+.sidebar-label { font-family: 'DM Mono', monospace; font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.1em; color: #94a3b8; margin-bottom: 0.3rem; }
+
+@keyframes fadeSlideIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+</style>
+""", unsafe_allow_html=True)
+
+
+# ── Pipeline init (cached) ────────────────────────────────────────────
+@st.cache_resource(show_spinner=False)
+def load_pipeline(top_k, min_score):
+    return FactCheckPipeline(verbose=False, top_k=top_k, min_score=min_score)
+
+
+# ── Session state ─────────────────────────────────────────────────────
+if "history" not in st.session_state:
+    st.session_state.history = []
+if "last_result" not in st.session_state:
+    st.session_state.last_result = None
+if "prefill" not in st.session_state:
+    st.session_state["prefill"] = ""
+
+
+# ── Sidebar ───────────────────────────────────────────────────────────
+with st.sidebar:
+    st.markdown("""
+    <div style='font-family:"DM Serif Display",serif;font-size:1.4rem;color:#0f172a;margin-bottom:0.25rem'>
+        MedCheck
+    </div>
+    <div style='font-size:0.72rem;color:#94a3b8;letter-spacing:0.08em;text-transform:uppercase;margin-bottom:1.5rem'>
+        CT Imaging · Fact Checker
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown('<div class="sidebar-label">Retrieval settings</div>', unsafe_allow_html=True)
+    top_k = st.slider("Chunks to retrieve (K)", min_value=1, max_value=10, value=5, step=1)
+    min_score = st.slider("Min similarity score", min_value=0.0, max_value=1.0, value=0.25, step=0.05)
+
+    st.markdown('<div class="sidebar-label" style="margin-top:1rem">Model</div>', unsafe_allow_html=True)
+    st.markdown("""
+    <div style='font-size:0.8rem;color:#475569;line-height:1.6'>
+        <span style='font-family:"DM Mono",monospace;font-size:0.72rem;background:#f1f5f9;padding:2px 7px;border-radius:4px'>qwen3:8b</span><br>
+        <span style='font-size:0.72rem;color:#94a3b8'>UC3M Ollama · think=False · T=0.0</span>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown('<div class="sidebar-label" style="margin-top:1.5rem">Corpus</div>', unsafe_allow_html=True)
+    st.markdown("""
+    <div style='font-size:0.78rem;color:#475569;line-height:1.8'>
+        MedlinePlus · PubMed<br>
+        <span style='color:#94a3b8;font-size:0.72rem'>CT imaging diagnostics</span>
+    </div>
+    """, unsafe_allow_html=True)
+
+    if st.session_state.history:
+        st.markdown('<div class="sidebar-label" style="margin-top:1.5rem">Recent claims</div>',
+                    unsafe_allow_html=True)
+        for item in reversed(st.session_state.history[-8:]):
+            v = item["verdict"]
+            cls = {"TRUE": "hist-true", "FALSE": "hist-false",
+                   "NOT ENOUGH INFORMATION": "hist-nei"}.get(v, "hist-err")
+            short = {"TRUE": "TRUE", "FALSE": "FALSE",
+                     "NOT ENOUGH INFORMATION": "NEI"}.get(v, "ERR")
+            claim_short = item["claim"][:38] + ("…" if len(item["claim"]) > 38 else "")
+            st.markdown(f"""
+            <div class="history-item">
+                <span class="hist-badge {cls}">{short}</span>
+                <span style="color:#475569;font-size:0.78rem">{claim_short}</span>
+            </div>
+            """, unsafe_allow_html=True)
+
+        if st.button("Clear history", use_container_width=True):
+            st.session_state.history = []
+            st.rerun()
+
+
+# ── Main content ──────────────────────────────────────────────────────
+st.markdown("""
+<div class="medcheck-header">
+    <div class="medcheck-title">MedCheck</div>
+    <div class="medcheck-subtitle">Medical Imaging Fact Verification</div>
+</div>
+<div class="medcheck-divider"></div>
+""", unsafe_allow_html=True)
+
+# Load pipeline
+try:
+    pipeline = load_pipeline(top_k, min_score)
+    st.markdown("""
+    <div style='margin-bottom:1.5rem'>
+        <span class="stats-pill">● System ready</span>
+        <span class="stats-pill">MedlinePlus + PubMed</span>
+        <span class="stats-pill">ChromaDB · cosine</span>
+        <span class="stats-pill">all-MiniLM-L6-v2</span>
+    </div>
+    """, unsafe_allow_html=True)
+except Exception as e:
+    st.error(f"Could not load pipeline: {e}")
+    st.info("Make sure ChromaDB index exists at output/chroma_db/ — run: `python build_index.py`")
+    st.stop()
+
+# ── Example claims (ANTES del form) ──────────────────────────────────
+examples = [
+    "CT scans use ionizing radiation",
+    "CT scans are safe during pregnancy",
+    "MRI and CT are the same procedure",
+    "Contrast dye can cause allergic reactions",
+    "Low-dose CT is used for lung cancer screening",
+    "CT scans can detect kidney stones",
+]
+cols = st.columns(len(examples))
+for i, ex in enumerate(examples):
+    with cols[i]:
+        if st.button(ex, key=f"ex_{i}", use_container_width=True):
+            st.session_state["prefill"] = ex
+            st.rerun()
+
+# ── Claim input form ──────────────────────────────────────────────────
+with st.form(key="claim_form", clear_on_submit=False):
+    col_input, col_btn = st.columns([5, 1])
+    with col_input:
+        claim = st.text_input(
+            label="claim_input",
+            label_visibility="collapsed",
+            placeholder="Enter a medical claim about CT imaging diagnostics…",
+            value=st.session_state.get("prefill", ""),
+        )
+    with col_btn:
+        verify_btn = st.form_submit_button("Verify →", type="primary", use_container_width=True)
+
+# ── Verification logic ────────────────────────────────────────────────
+if verify_btn and claim.strip():
+    st.session_state["prefill"] = claim.strip()
+    with st.spinner("Retrieving evidence and reasoning…"):
+        try:
+            result = pipeline.verify(claim.strip())
+            st.session_state.last_result = result
+            st.session_state.history.append({
+                "claim":   claim.strip(),
+                "verdict": result.verdict,
+            })
+        except Exception as e:
+            st.error(f"Verification failed: {e}")
+            st.stop()
+
+elif verify_btn and not claim.strip():
+    st.warning("Please enter a claim to verify.")
+
+# ── Results display ───────────────────────────────────────────────────
+result = st.session_state.last_result
+
+if result:
+    v = result.verdict
+    card_class = {
+        "TRUE":                   "verdict-true",
+        "FALSE":                  "verdict-false",
+        "NOT ENOUGH INFORMATION": "verdict-nei",
+    }.get(v, "verdict-error")
+
+    icon = {"TRUE": "✓", "FALSE": "✗", "NOT ENOUGH INFORMATION": "?"}.get(v, "!")
+    label = {
+        "TRUE":                   "Verified — true",
+        "FALSE":                  "Verified — false",
+        "NOT ENOUGH INFORMATION": "Insufficient evidence",
+        "PARSE_ERROR":            "Parse error",
+    }.get(v, v)
+
+    st.markdown(f"""
+    <div class="verdict-card {card_class}">
+        <div class="verdict-label">{label}</div>
+        <div class="verdict-main">{icon} {v}</div>
+        <div class="verdict-explanation">{result.explanation}</div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    latency = f"{result.latency_s:.1f}s"
+    n_retrieved = len(result.retrieved)
+    top_score = f"{result.retrieval_scores[0]:.3f}" if result.retrieval_scores else "—"
+    st.markdown(f"""
+    <div style="margin-bottom:1.5rem">
+        <span class="stats-pill">⏱ {latency}</span>
+        <span class="stats-pill">{n_retrieved} chunks retrieved</span>
+        <span class="stats-pill">top score {top_score}</span>
+    </div>
+    """, unsafe_allow_html=True)
+
+    col_ev, col_reas = st.columns([3, 2])
+
+    with col_ev:
+        st.markdown('<div class="section-header">Retrieved evidence</div>', unsafe_allow_html=True)
+        if result.retrieved:
+            for i, chunk in enumerate(result.retrieved):
+                score = result.retrieval_scores[i] if i < len(result.retrieval_scores) else 0
+                score_cls = "score-high" if score >= 0.65 else ("score-mid" if score >= 0.45 else "score-low")
+                source  = chunk.get("source", "")
+                title   = chunk.get("title", "")[:55]
+                section = chunk.get("section", "")[:40]
+                url     = chunk.get("url", "")
+                text    = chunk.get("text", "")[:400]
+                if len(chunk.get("text", "")) > 400:
+                    text += "…"
+                src_label = "MedlinePlus" if source == "medlineplus" else "PubMed"
+                link_html = f'<a href="{url}" target="_blank">{src_label} · {title}</a>'
+                if section:
+                    link_html += f' · <em>{section}</em>'
+                st.markdown(f"""
+                <div class="evidence-item">
+                    <span class="evidence-score {score_cls}">{score:.3f}</span>
+                    {text}
+                    <div class="evidence-source">{link_html}</div>
+                </div>
+                """, unsafe_allow_html=True)
+        else:
+            st.markdown("""
+            <div class="evidence-item" style="color:#94a3b8;font-style:italic">
+                No evidence retrieved above the minimum score threshold.
+            </div>
+            """, unsafe_allow_html=True)
+
+    with col_reas:
+        st.markdown('<div class="section-header">Chain-of-thought reasoning</div>', unsafe_allow_html=True)
+        if result.reasoning:
+            st.markdown(f"""
+            <div class="reasoning-block">{result.reasoning}</div>
+            """, unsafe_allow_html=True)
+
+        if result.sources:
+            st.markdown('<div class="section-header">Sources</div>', unsafe_allow_html=True)
+            for src in result.sources:
+                st.markdown(f"""
+                <div style="font-size:0.78rem;color:#64748b;font-family:'DM Mono',monospace;
+                            padding:4px 0;border-bottom:1px solid #f1f5f9">
+                    {src}
+                </div>
+                """, unsafe_allow_html=True)
+
+        if result.evidence:
+            st.markdown('<div class="section-header">Key evidence</div>', unsafe_allow_html=True)
+            for ev in result.evidence[:4]:
+                st.markdown(f"""
+                <div style="font-size:0.82rem;color:#374151;padding:6px 10px;
+                            border-left:3px solid #e2e8f0;margin-bottom:6px;line-height:1.6">
+                    {ev}
+                </div>
+                """, unsafe_allow_html=True)
+
+else:
+    st.markdown("""
+    <div style="text-align:center;padding:4rem 2rem;color:#94a3b8">
+        <div style="font-family:'DM Serif Display',serif;font-size:1.4rem;color:#cbd5e1;margin-bottom:0.75rem">
+            Enter a claim above to begin
+        </div>
+        <div style="font-size:0.85rem;line-height:1.8;max-width:480px;margin:0 auto">
+            This system verifies medical claims about CT and diagnostic imaging
+            using evidence retrieved from MedlinePlus and PubMed.
+        </div>
+    </div>
+    """, unsafe_allow_html=True)

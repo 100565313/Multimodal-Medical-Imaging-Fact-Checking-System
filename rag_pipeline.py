@@ -52,8 +52,7 @@ OLLAMA_URL      = os.getenv("OLLAMA_URL", "https://yiyuan.tsc.uc3m.es")
 OLLAMA_API_KEY  = os.getenv("OLLAMA_API_KEY", "")   # set in .env if needed
 LLM_MODEL       = os.getenv("LLM_MODEL", "qwen3:8b")
 LLM_TEMPERATURE = 0.0   # deterministic — fact-checking must be reproducible
-LLM_MAX_TOKENS  = 1024  # enough for full CoT + verdict + evidence
-
+LLM_MAX_TOKENS  = 2048
 
 # ── Result dataclass ──────────────────────────────────────────────────
 
@@ -232,6 +231,7 @@ class FactCheckPipeline:
                 "temperature": LLM_TEMPERATURE,
                 "num_predict": LLM_MAX_TOKENS,
             },
+            think=False,   # desactiva el thinking mode de qwen3
         )
 
         return response["message"]["content"]
