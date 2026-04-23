@@ -19,8 +19,8 @@ import sys
 import time
 from pathlib import Path
 
-CORPUS_FILE = Path("output/corpus_ct.jsonl")
-CHUNKS_FILE = Path("output/chunks_ct.jsonl")
+CORPUS_FILE = Path("output/corpus_imaging.jsonl")
+CHUNKS_FILE = Path("output/chunks_imaging.jsonl")
 CHROMA_DIR  = Path("output/chroma_db")
 
 
@@ -84,7 +84,7 @@ def run_test():
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Phase 2: Build RAG index from CT corpus"
+        description="Phase 2: Build RAG index from imaging corpus"
     )
     parser.add_argument("--chunk-only", action="store_true",
                         help="Only run chunker, skip indexing")

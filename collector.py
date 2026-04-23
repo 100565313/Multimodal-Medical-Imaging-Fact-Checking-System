@@ -43,6 +43,7 @@ def compute_stats(filepath: Path) -> dict:
         return {"total_articles": 0}
 
     sources      = Counter()
+    modalities   = Counter()
     word_counts  = []
     has_abstract = 0
     has_sections = 0
@@ -53,6 +54,7 @@ def compute_stats(filepath: Path) -> dict:
 
     for doc in docs:
         sources[doc.get("source", "unknown")] += 1
+        modalities[doc.get("modality", "unknown")] += 1
 
         abstract = doc.get("abstract", "")
         sections = doc.get("sections", [])
@@ -85,6 +87,7 @@ def compute_stats(filepath: Path) -> dict:
     return {
         "total_articles":   total,
         "by_source":        dict(sources),
+        "by_modality":      dict(modalities),
         "word_counts": {
             "min":    wc_sorted[0],
             "max":    wc_sorted[-1],
@@ -112,13 +115,17 @@ def print_stats(stats: dict) -> None:
         log.warning(stats["error"])
         return
     print("\n" + "="*62)
-    print("  CT CORPUS — STATISTICS")
+    print("  IMAGING CORPUS — STATISTICS")
     print("="*62)
     print(f"  Total articles:          {stats['total_articles']}")
     print()
     print("  By source:")
     for src, n in stats["by_source"].items():
         print(f"    {src:<28} {n:>5} articles")
+    print()
+    print("  By modality:")
+    for mod, n in stats.get("by_modality", {}).items():
+        print(f"    {mod:<28} {n:>5} articles")
     print()
     print("  Word counts:")
     wc = stats["word_counts"]
@@ -194,7 +201,7 @@ def validate_corpus(filepath: Path) -> bool:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="CT Corpus Collector v2 (MedlinePlus + PubMed)"
+        description="Medical Imaging Corpus Collector (MedlinePlus + PubMed)"
     )
     parser.add_argument(
         "--source", choices=["medline", "pubmed", "both"], default="both",
@@ -218,7 +225,7 @@ def main():
         return
 
     log.info("╔══════════════════════════════════════════════╗")
-    log.info("║   CT Corpus Collector v2 — starting          ║")
+    log.info("║   Medical Imaging Corpus Collector           ║")
     log.info(f"║   Output: {MERGED_FILE.name:<35}║")
     log.info("╚══════════════════════════════════════════════╝")
 

@@ -1,29 +1,33 @@
 """
-scraper_pubmed.py — PubMed abstracts via NCBI E-utilities API.
+scraper_pubmed.py — PubMed articles via NCBI E-utilities, with PMC full-text.
 
-Replaces Open-i (which is down/unreachable) with the official NCBI API.
+Workflow per query batch:
+  1. ESearch  → list of PMIDs matching the imaging query
+  2. EFetch   → abstract + metadata XML  (pubmed db)
+  3. ELink    → PMID → PMCID map for articles available open-access in PMC
+  4. EFetch   → full-text JATS XML  (pmc db)
+  5. Enrich   → articles that have PMC text get body sections instead of
+                abstract; the rest keep abstract as fallback
 
-Workflow per query:
-  1. ESearch  → get list of PMIDs matching the CT query
-  2. EFetch   → download full records (title + abstract + metadata) in XML
-  3. Parse XML → Article objects
+Why prefer PMC full text:
+  - Full article body (Introduction / Methods / Results / Conclusions)
+    gives the RAG system richer, more concrete evidence
+  - Structured abstracts already separate BACKGROUND / RESULTS etc. —
+    section-based chunking preserves those boundaries
+  - Falls back gracefully: ~35-40 % of indexed articles are open-access
+    in PMC; the rest stay as abstract-only articles
 
-Why E-utilities over Open-i:
-  - Always available (official NCBI infrastructure)
-  - Returns structured XML with clean title/abstract/MeSH separation
-  - Supports MeSH-controlled vocabulary queries for precise CT retrieval
-  - No authentication required
-  - Rate limit: 3 req/s without API key, 10 req/s with one (we stay under 3)
+Rate limits (no API key): 3 req/s — we stay under this via
+SLEEP_BETWEEN_REQUESTS (0.4 s) in utils.safe_get().
 """
 
-import time
 import xml.etree.ElementTree as ET
 from typing import Optional
 
 from config import (
-    PUBMED_SEARCH, PUBMED_FETCH,
-    PUBMED_BATCH, PUBMED_EMAIL, PUBMED_TOOL,
-    PUBMED_CT_QUERIES,
+    PUBMED_SEARCH, PUBMED_FETCH, PUBMED_LINK,
+    PUBMED_BATCH, PMC_BATCH, PUBMED_EMAIL, PUBMED_TOOL,
+    PUBMED_QUERIES_BY_MODALITY,
     MAX_ARTICLES_PUBMED,
     MIN_ABSTRACT_WORDS,
     MERGED_FILE,
@@ -31,34 +35,38 @@ from config import (
 from utils import (
     Article, log, make_session, safe_get,
     clean_text, save_article, load_existing_uids, is_valid_article,
-    SLEEP_BETWEEN_REQUESTS,
 )
+
+# PMC sections that add no factual content — skip them during parsing
+_PMC_SKIP = frozenset({
+    "references", "bibliography", "acknowledgements", "acknowledgments",
+    "competing interests", "author contributions", "funding",
+    "abbreviations", "supplementary material", "conflict of interest",
+    "financial disclosure", "disclosures", "author information",
+    "ethics", "data availability", "supporting information",
+})
 
 
 # ── ESearch: get PMIDs for a query ────────────────────────────────────
 
-def esearch(session, query: str, retmax: int = 10000) -> tuple[list[str], int]:
-    """
-    Search PubMed and return (list_of_pmids, total_count).
-    Uses usehistory=n for simplicity (direct PMID list, no WebEnv needed).
-    """
+def esearch(session, query: str, retmax: int = 10_000) -> tuple[list[str], int]:
+    """Search PubMed; return (pmid_list, total_count)."""
     params = {
-        "db":       "pubmed",
-        "term":     query,
-        "retmax":   retmax,
-        "retmode":  "json",
-        "tool":     PUBMED_TOOL,
-        "email":    PUBMED_EMAIL,
+        "db":      "pubmed",
+        "term":    query,
+        "retmax":  retmax,
+        "retmode": "json",
+        "tool":    PUBMED_TOOL,
+        "email":   PUBMED_EMAIL,
     }
     response = safe_get(session, PUBMED_SEARCH, params=params)
     if response is None:
         return [], 0
-
     try:
-        data    = response.json()
-        result  = data.get("esearchresult", {})
-        pmids   = result.get("idlist", [])
-        total   = int(result.get("count", 0))
+        data   = response.json()
+        result = data.get("esearchresult", {})
+        pmids  = result.get("idlist", [])
+        total  = int(result.get("count", 0))
         log.debug(f"  ESearch '{query[:50]}': {total} total, got {len(pmids)} PMIDs")
         return pmids, total
     except Exception as e:
@@ -66,13 +74,10 @@ def esearch(session, query: str, retmax: int = 10000) -> tuple[list[str], int]:
         return [], 0
 
 
-# ── EFetch: download records in XML ──────────────────────────────────
+# ── EFetch (PubMed): abstract + metadata ─────────────────────────────
 
 def efetch_batch(session, pmids: list[str]) -> Optional[str]:
-    """
-    Fetch full PubMed records for a list of PMIDs.
-    Returns raw XML string or None on failure.
-    """
+    """Fetch PubMed abstract XML for a list of PMIDs."""
     if not pmids:
         return None
     params = {
@@ -84,40 +89,159 @@ def efetch_batch(session, pmids: list[str]) -> Optional[str]:
         "email":   PUBMED_EMAIL,
     }
     response = safe_get(session, PUBMED_FETCH, params=params, timeout=30)
-    if response is None:
-        return None
-    return response.text
+    return response.text if response else None
 
 
-# ── XML parser ────────────────────────────────────────────────────────
+# ── ELink: map PubMed IDs → PMC IDs ──────────────────────────────────
 
-def parse_pubmed_xml(xml_text: str, query_used: str) -> list[Article]:
+def elink_pmc(session, pmids: list[str]) -> dict[str, str]:
     """
-    Parse PubMed XML response into Article objects.
+    Return {pmid: pmcid} for articles available as open-access full text in PMC.
+    Articles not in PMC are absent from the result — caller falls back to abstract.
 
-    XML structure:
-      <PubmedArticleSet>
-        <PubmedArticle>
-          <MedlineCitation>
-            <PMID>12345</PMID>
-            <Article>
-              <ArticleTitle>...</ArticleTitle>
-              <Abstract><AbstractText>...</AbstractText></Abstract>
-              <AuthorList>...</AuthorList>
-              <Journal><Title>...</Title><JournalIssue>...</JournalIssue></Journal>
-            </Article>
-            <MeshHeadingList>...</MeshHeadingList>
-          </MedlineCitation>
-        </PubmedArticle>
-      </PubmedArticleSet>
+    Roughly 35-40 % of PubMed articles are open-access; the rest return no link.
+    """
+    if not pmids:
+        return {}
+    params = {
+        "dbfrom":  "pubmed",
+        "db":      "pmc",
+        "id":      ",".join(pmids),
+        "tool":    PUBMED_TOOL,
+        "email":   PUBMED_EMAIL,
+        "retmode": "xml",
+    }
+    response = safe_get(session, PUBMED_LINK, params=params, timeout=30)
+    if response is None:
+        return {}
 
-    Empty-content guards:
-      - Skip if no AbstractText element
-      - Skip if abstract has fewer than MIN_ABSTRACT_WORDS words
-      - Skip if title is missing or too short
+    pmid_to_pmcid: dict[str, str] = {}
+    try:
+        root = ET.fromstring(response.text)
+        for linkset in root.findall(".//LinkSet"):
+            idlist = linkset.find("IdList")
+            if idlist is None:
+                continue
+            id_el = idlist.find("Id")
+            if id_el is None or not id_el.text:
+                continue
+            pmid = id_el.text.strip()
+            for lsdb in linkset.findall("LinkSetDb"):
+                if lsdb.findtext("DbTo", "") != "pmc":
+                    continue
+                link_id = lsdb.find("Link/Id")
+                if link_id is not None and link_id.text:
+                    pmid_to_pmcid[pmid] = link_id.text.strip()
+                    break
+    except ET.ParseError as e:
+        log.error(f"ELink XML parse error: {e}")
+
+    log.debug(
+        f"  ELink: {len(pmid_to_pmcid)}/{len(pmids)} PMIDs "
+        "have open-access PMC full text"
+    )
+    return pmid_to_pmcid
+
+
+# ── EFetch (PMC): full-text JATS XML ─────────────────────────────────
+
+def efetch_pmc_batch(session, pmcids: list[str]) -> Optional[str]:
+    """Fetch full-text JATS XML from PMC for a list of PMCIDs."""
+    if not pmcids:
+        return None
+    params = {
+        "db":      "pmc",
+        "id":      ",".join(pmcids),
+        "retmode": "xml",
+        "tool":    PUBMED_TOOL,
+        "email":   PUBMED_EMAIL,
+    }
+    response = safe_get(session, PUBMED_FETCH, params=params, timeout=60)
+    return response.text if response else None
+
+
+# ── PMC JATS XML parser ───────────────────────────────────────────────
+
+def _extract_pmc_sections(
+    element: ET.Element,
+    sections: list[dict],
+) -> None:
+    """
+    Recursively walk a PMC JATS <body> and collect {heading, text} dicts.
+    Skips administrative / non-factual sections (references, acknowledgements…).
+    Flattens nested <sec> into a flat list — the chunker handles long sections.
+    """
+    for sec in element.findall("sec"):
+        title_el = sec.find("title")
+        heading  = "".join(title_el.itertext()).strip() if title_el is not None else ""
+
+        if heading.lower() in _PMC_SKIP:
+            continue
+        if any(skip in heading.lower() for skip in _PMC_SKIP):
+            continue
+
+        # Paragraphs directly inside this <sec>
+        paragraphs = [
+            "".join(p.itertext()).strip()
+            for p in sec.findall("p")
+            if len("".join(p.itertext()).split()) >= 4
+        ]
+        if paragraphs:
+            sections.append({
+                "heading": heading or "Content",
+                "text":    clean_text(" ".join(paragraphs)),
+            })
+
+        # Recurse into sub-sections
+        _extract_pmc_sections(sec, sections)
+
+
+def parse_pmc_xml(xml_text: str) -> dict[str, list[dict]]:
+    """
+    Parse PMC full-text JATS XML.
+    Returns {pmid: [{"heading": ..., "text": ...}, ...]} for articles whose
+    body contains at least one usable section.
+    """
+    pmid_to_sections: dict[str, list[dict]] = {}
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError as e:
+        log.error(f"PMC XML parse error: {e}")
+        return {}
+
+    for article in root.findall(".//article"):
+        pmid = ""
+        for art_id in article.findall(".//article-id"):
+            if art_id.get("pub-id-type") == "pmid" and art_id.text:
+                pmid = art_id.text.strip()
+                break
+        if not pmid:
+            continue
+
+        body = article.find(".//body")
+        if body is None:
+            continue
+
+        sections: list[dict] = []
+        _extract_pmc_sections(body, sections)
+        if sections:
+            pmid_to_sections[pmid] = sections
+
+    return pmid_to_sections
+
+
+# ── PubMed XML parser (abstract + metadata) ───────────────────────────
+
+def parse_pubmed_xml(
+    xml_text: str,
+    query_used: str,
+    modality: str,
+) -> list[Article]:
+    """
+    Parse PubMed XML into Article objects (abstract + metadata only).
+    PMC full-text enrichment happens after this in collect_pubmed().
     """
     articles = []
-
     try:
         root = ET.fromstring(xml_text)
     except ET.ParseError as e:
@@ -129,7 +253,6 @@ def parse_pubmed_xml(xml_text: str, query_used: str) -> list[Article]:
         if citation is None:
             continue
 
-        # PMID
         pmid_el = citation.find("PMID")
         pmid = pmid_el.text.strip() if pmid_el is not None else ""
         if not pmid:
@@ -139,18 +262,16 @@ def parse_pubmed_xml(xml_text: str, query_used: str) -> list[Article]:
         if article_el is None:
             continue
 
-        # Title — empty guard
+        # Title
         title_el = article_el.find("ArticleTitle")
         title = ""
         if title_el is not None:
-            # ArticleTitle can contain sub-elements; get all text
             title = "".join(title_el.itertext()).strip()
         title = clean_text(title)
         if not title or len(title) < 5:
-            log.debug(f"  PMID {pmid}: skipping — no title")
             continue
 
-        # Abstract — empty guard
+        # Abstract — kept even if short; PMC full text may replace it later
         abstract_parts = []
         abstract_el = article_el.find("Abstract")
         if abstract_el is not None:
@@ -158,20 +279,8 @@ def parse_pubmed_xml(xml_text: str, query_used: str) -> list[Article]:
                 label = ab_text.get("Label", "")
                 text  = "".join(ab_text.itertext()).strip()
                 if text:
-                    if label:
-                        abstract_parts.append(f"{label}: {text}")
-                    else:
-                        abstract_parts.append(text)
-
+                    abstract_parts.append(f"{label}: {text}" if label else text)
         abstract = clean_text(" ".join(abstract_parts))
-        word_count = len(abstract.split())
-
-        if word_count < MIN_ABSTRACT_WORDS:
-            log.debug(
-                f"  PMID {pmid}: skipping — abstract too short "
-                f"({word_count} words): '{title[:50]}'"
-            )
-            continue
 
         # Authors
         authors = []
@@ -204,27 +313,20 @@ def parse_pubmed_xml(xml_text: str, query_used: str) -> list[Article]:
                 if descriptor is not None:
                     mesh_terms.append(descriptor.text.strip())
 
-        article = Article(
+        articles.append(Article(
             uid=f"pmid_{pmid}",
             source="pubmed",
             url=f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
             title=title,
             abstract=abstract,
-            modality="ct",
+            modality=modality,
             pmid=pmid,
             mesh_terms=mesh_terms,
             authors=authors,
             journal=journal,
             pub_year=pub_year,
             query_used=query_used,
-        )
-
-        valid, reason = is_valid_article(article, "pubmed")
-        if not valid:
-            log.debug(f"  PMID {pmid}: validation failed — {reason}")
-            continue
-
-        articles.append(article)
+        ))
 
     return articles
 
@@ -233,56 +335,83 @@ def parse_pubmed_xml(xml_text: str, query_used: str) -> list[Article]:
 
 def collect_pubmed(max_articles: int = MAX_ARTICLES_PUBMED) -> list[Article]:
     """
-    Collect CT abstracts from PubMed using NCBI E-utilities.
+    Collect diagnostic imaging articles from PubMed (MedlinePlus + PMC full text).
 
-    For each query:
-      1. ESearch → get PMIDs
-      2. EFetch in batches of PUBMED_BATCH → parse XML
-      3. Deduplicate by PMID across queries
+    Per query batch:
+      1. ESearch  → PMIDs
+      2. EFetch   → parse abstracts + metadata
+      3. ELink    → find which PMIDs have open-access PMC full text
+      4. EFetch   → download PMC full-text XML in sub-batches
+      5. Enrich   → replace article.abstract with article.sections where available
+      6. Validate → require abstract OR sections; skip too-short articles
     """
-    session = make_session()
+    session       = make_session()
     existing_uids = load_existing_uids(MERGED_FILE)
 
-    articles: list[Article] = []
-    seen_this_run: set[str] = set()
+    articles:      list[Article] = []
+    seen_this_run: set[str]      = set()
+    skipped_dup                  = 0
+    skipped_empty                = 0
 
-    skipped_empty = 0
-    skipped_dup   = 0
-
+    total_queries = sum(len(qs) for qs in PUBMED_QUERIES_BY_MODALITY.values())
     log.info(f"=== PubMed collector — target: {max_articles} articles ===")
-    log.info(f"CT queries: {len(PUBMED_CT_QUERIES)}")
+    log.info(
+        f"Modalities: {list(PUBMED_QUERIES_BY_MODALITY.keys())} | "
+        f"Total queries: {total_queries}"
+    )
 
-    for q_idx, query in enumerate(PUBMED_CT_QUERIES, 1):
+    q_global = 0
+    for modality, queries in PUBMED_QUERIES_BY_MODALITY.items():
         if len(articles) >= max_articles:
-            log.info(f"Target reached ({max_articles}). Stopping.")
             break
 
-        log.info(f"[Query {q_idx:>2}/{len(PUBMED_CT_QUERIES)}] {query[:70]}")
+        log.info(f"\n── Modality: {modality.upper()} ({len(queries)} queries) ──")
 
-        # Step 1 — ESearch
-        pmids, total = esearch(session, query, retmax=min(500, max_articles * 2))
-        if not pmids:
-            log.info(f"  No results for this query.")
-            continue
-        log.info(f"  Found {total} total, processing {len(pmids)} PMIDs")
-
-        # Step 2 — EFetch in batches
-        query_saved = 0
-        for batch_start in range(0, len(pmids), PUBMED_BATCH):
+        for query in queries:
             if len(articles) >= max_articles:
                 break
+            q_global += 1
+            log.info(f"[{q_global:>2}/{total_queries}] {query[:70]}")
 
-            batch = pmids[batch_start : batch_start + PUBMED_BATCH]
-            xml_text = efetch_batch(session, batch)
-
-            if not xml_text:
-                log.warning(f"  Empty EFetch response for batch starting {batch_start}")
+            # Step 1 — ESearch
+            pmids, total = esearch(
+                session, query,
+                retmax=min(500, max_articles * 2),
+            )
+            if not pmids:
+                log.info("  No results.")
                 continue
+            log.info(f"  Found {total} total, processing {len(pmids)} PMIDs")
 
-            # Step 3 — Parse XML
-            parsed = parse_pubmed_xml(xml_text, query)
+            # Step 2 — EFetch abstracts in batches
+            batch_articles: list[Article] = []
+            for batch_start in range(0, len(pmids), PUBMED_BATCH):
+                batch    = pmids[batch_start : batch_start + PUBMED_BATCH]
+                xml_text = efetch_batch(session, batch)
+                if xml_text:
+                    batch_articles.extend(
+                        parse_pubmed_xml(xml_text, query, modality)
+                    )
 
-            for art in parsed:
+            # Step 3 — ELink: find which articles are in PMC
+            batch_pmids   = [a.pmid for a in batch_articles]
+            pmid_to_pmcid = elink_pmc(session, batch_pmids)
+
+            # Step 4 — Fetch PMC full text in sub-batches
+            pmc_sections: dict[str, list[dict]] = {}
+            pmcids_list = list(pmid_to_pmcid.values())
+            for sub_start in range(0, len(pmcids_list), PMC_BATCH):
+                sub_batch = pmcids_list[sub_start : sub_start + PMC_BATCH]
+                pmc_xml   = efetch_pmc_batch(session, sub_batch)
+                if pmc_xml:
+                    pmc_sections.update(parse_pmc_xml(pmc_xml))
+
+            # Step 5 — Enrich articles and save
+            query_saved   = 0
+            query_full    = 0
+            query_abstract = 0
+
+            for art in batch_articles:
                 if len(articles) >= max_articles:
                     break
 
@@ -291,22 +420,40 @@ def collect_pubmed(max_articles: int = MAX_ARTICLES_PUBMED) -> list[Article]:
                     skipped_dup += 1
                     continue
 
+                # Prefer PMC full text over abstract
+                if art.pmid in pmc_sections:
+                    art.sections = pmc_sections[art.pmid]
+                    query_full += 1
+                else:
+                    query_abstract += 1
+
+                # Step 6 — Validate: need abstract OR sections, min word count
+                valid, reason = is_valid_article(art, "pubmed")
+                if not valid:
+                    log.debug(f"  PMID {art.pmid}: skipped — {reason}")
+                    skipped_empty += 1
+                    continue
+
                 save_article(art, MERGED_FILE)
                 existing_uids.add(art.uid)
                 seen_this_run.add(art.uid)
                 articles.append(art)
                 query_saved += 1
 
+                content_type = "full-text" if art.sections else "abstract"
                 log.info(
                     f"  [{len(articles):>3}/{max_articles}] "
-                    f"PMID:{art.pmid} | {art.word_count():>4} words | "
-                    f"{art.title[:55]}"
+                    f"PMID:{art.pmid} | {art.word_count():>4}w | "
+                    f"{content_type} | {art.title[:48]}"
                 )
 
-        log.info(f"  Query saved {query_saved} new articles")
+            log.info(
+                f"  Query saved {query_saved} "
+                f"({query_full} full-text, {query_abstract} abstract-only)"
+            )
 
     log.info(
-        f"PubMed done: {len(articles)} saved | "
-        f"skipped: {skipped_empty} empty, {skipped_dup} duplicates"
+        f"\nPubMed done: {len(articles)} saved | "
+        f"{skipped_dup} duplicates | {skipped_empty} too short"
     )
     return articles

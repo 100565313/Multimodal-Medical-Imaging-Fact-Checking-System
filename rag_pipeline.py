@@ -38,7 +38,7 @@ from prompts import (
 
 # ChromaDB settings — must match what indexer.py used
 CHROMA_DIR      = Path("output/chroma_db")
-COLLECTION_NAME = "ct_corpus"
+COLLECTION_NAME = "imaging_corpus"
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 
 # Retrieval settings
