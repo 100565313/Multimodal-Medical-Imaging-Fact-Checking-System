@@ -260,6 +260,11 @@ MEDLINEPLUS_SKIP_SECTIONS = {
     "go to",
 }
 
+# ── Scrapy crawler settings (MedlinePlus spider) ──────────────────────
+MEDLINEPLUS_DEPTH_LIMIT         = 3    # BFS depth from each seed URL
+MEDLINEPLUS_CONCURRENT_REQUESTS = 8    # parallel in-flight requests
+MEDLINEPLUS_USER_AGENT          = "MedicalImagingCorpus/1.0"
+
 # Reject articles whose title contains these strings (Spanish / non-English pages)
 # MedlinePlus BFS will discover Spanish versions — we filter them out
 NON_ENGLISH_TITLE_MARKERS = [

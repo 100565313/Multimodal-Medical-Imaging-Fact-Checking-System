@@ -271,16 +271,28 @@ def parse_pubmed_xml(
         if not title or len(title) < 5:
             continue
 
-        # Abstract — kept even if short; PMC full text may replace it later
-        abstract_parts = []
+        # Abstract — kept even if short; PMC full text may replace it later.
+        # When ALL non-empty parts carry a Label attribute (structured abstract),
+        # store them as article.sections so the chunker treats them like headings.
+        flat_parts:          list[str]  = []
+        structured_sections: list[dict] = []
         abstract_el = article_el.find("Abstract")
         if abstract_el is not None:
-            for ab_text in abstract_el.findall("AbstractText"):
+            ab_texts = abstract_el.findall("AbstractText")
+            nonempty = [ab for ab in ab_texts if "".join(ab.itertext()).strip()]
+            all_labeled = nonempty and all(ab.get("Label") for ab in nonempty)
+            for ab_text in ab_texts:
                 label = ab_text.get("Label", "")
                 text  = "".join(ab_text.itertext()).strip()
-                if text:
-                    abstract_parts.append(f"{label}: {text}" if label else text)
-        abstract = clean_text(" ".join(abstract_parts))
+                if not text:
+                    continue
+                flat_parts.append(f"{label}: {text}" if label else text)
+                if all_labeled:
+                    structured_sections.append({
+                        "heading": label.title(),
+                        "text":    clean_text(text),
+                    })
+        abstract = clean_text(" ".join(flat_parts))
 
         # Authors
         authors = []
@@ -319,6 +331,7 @@ def parse_pubmed_xml(
             url=f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",
             title=title,
             abstract=abstract,
+            sections=structured_sections,   # non-empty only for structured abstracts
             modality=modality,
             pmid=pmid,
             mesh_terms=mesh_terms,

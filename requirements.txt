@@ -2,6 +2,7 @@
 requests==2.31.0
 beautifulsoup4==4.12.3
 urllib3==2.2.1
+scrapy>=2.11.0
 
 # ── Chunking + Embeddings + Vector Store ──────────────────────────────
 sentence-transformers==3.3.1
