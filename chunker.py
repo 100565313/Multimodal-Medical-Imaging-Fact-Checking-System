@@ -38,7 +38,7 @@ class Chunk:
     url:        str          # link to original article
     title:      str          # article title
     section:    str          # section heading (MedlinePlus) or "Abstract" (PubMed)
-    modality:   str          # always "ct" for now
+    modality:   str          # "ct" | "mri" | "ultrasound" | "xray" | "nuclear" | "general"
 
     # Extra metadata for filtering / evaluation
     pmid:       str  = ""
@@ -193,23 +193,79 @@ def chunk_medlineplus(article: dict) -> list[Chunk]:
 
 def chunk_pubmed(article: dict) -> list[Chunk]:
     """
-    Split PubMed abstract into sentence windows with overlap.
+    Chunk a PubMed article, preferring full-text sections over abstract.
 
-    Most abstracts (150-300 words) fit in a single chunk.
-    Structured abstracts (BACKGROUND/METHODS/RESULTS/CONCLUSIONS)
-    often exceed 300 words and need 2-3 chunks.
+    If the article was enriched with PMC full-text sections, each section
+    is chunked exactly like a MedlinePlus section (semantic boundaries
+    preserved, with sentence-window splitting for long sections).
 
-    We prepend the title to the first chunk so the LLM always
-    has the full context of what the paper is about.
+    Falls back to abstract-based sentence-window chunking when no
+    full-text sections are available.
     """
-    uid      = article["uid"]
-    abstract = article.get("abstract", "").strip()
-    title    = article.get("title", "").strip()
+    uid    = article["uid"]
+    title  = article.get("title", "").strip()
+    meta   = {
+        "source":     article["source"],
+        "url":        article["url"],
+        "title":      title,
+        "modality":   article.get("modality", "ct"),
+        "pmid":       article.get("pmid", ""),
+        "mesh_terms": article.get("mesh_terms", []),
+        "pub_year":   article.get("pub_year", ""),
+        "journal":    article.get("journal", ""),
+    }
 
+    # ── Path A: PMC full-text sections ───────────────────────────────
+    sections = article.get("sections", [])
+    if sections:
+        chunks = []
+        for sec in sections:
+            heading = sec.get("heading", "Content")
+            text    = sec.get("text", "").strip()
+            if not text:
+                continue
+            words = text.split()
+
+            if len(words) <= MAX_CHUNK_WORDS:
+                if len(words) >= MIN_CHUNK_WORDS:
+                    idx = len(chunks)
+                    chunks.append(Chunk(
+                        chunk_id    = f"{uid}_chunk_{idx}",
+                        text        = text,
+                        section     = heading,
+                        chunk_index = idx,
+                        word_count  = len(words),
+                        **meta,
+                    ))
+            else:
+                sentences = split_sentences(text)
+                windows   = split_into_windows(sentences, MAX_CHUNK_WORDS, OVERLAP_SENTENCES)
+                for part_n, window_text in enumerate(windows):
+                    wc = len(window_text.split())
+                    if wc < MIN_CHUNK_WORDS:
+                        continue
+                    idx = len(chunks)
+                    section_label = (
+                        f"{heading} (part {part_n+1} of {len(windows)})"
+                        if len(windows) > 1 else heading
+                    )
+                    chunks.append(Chunk(
+                        chunk_id    = f"{uid}_chunk_{idx}",
+                        text        = window_text,
+                        section     = section_label,
+                        chunk_index = idx,
+                        word_count  = wc,
+                        **meta,
+                    ))
+        if chunks:
+            return chunks
+
+    # ── Path B: abstract only (fallback) ─────────────────────────────
+    abstract = article.get("abstract", "").strip()
     if not abstract:
         return []
 
-    # Prepend title to give the first chunk full context
+    # Prepend title so the first chunk always carries full context
     full_text = f"{title}. {abstract}" if title else abstract
     sentences = split_sentences(full_text)
     windows   = split_into_windows(sentences, MAX_CHUNK_WORDS, OVERLAP_SENTENCES)
@@ -222,17 +278,10 @@ def chunk_pubmed(article: dict) -> list[Chunk]:
         chunks.append(Chunk(
             chunk_id    = f"{uid}_chunk_{idx}",
             text        = window_text,
-            source      = article["source"],
-            url         = article["url"],
-            title       = title,
             section     = "Abstract",
-            modality    = article.get("modality", "ct"),
-            pmid        = article.get("pmid", ""),
-            mesh_terms  = article.get("mesh_terms", []),
-            pub_year    = article.get("pub_year", ""),
-            journal     = article.get("journal", ""),
             chunk_index = idx,
             word_count  = wc,
+            **meta,
         ))
 
     return chunks
@@ -245,21 +294,22 @@ def build_chunks(
     output_path: Path,
 ) -> list[Chunk]:
     """
-    Read corpus_ct.jsonl, chunk every article, write chunks_ct.jsonl.
+    Read corpus_imaging.jsonl, chunk every article, write chunks_imaging.jsonl.
 
-    Progress bar shows per-article progress.
-    Stats at the end show chunk distribution per source.
+    Handles three source types:
+      - medlineplus  → section-based chunking
+      - kidshealth   → section-based chunking (same logic)
+      - pubmed       → full-text sections when available, abstract fallback
     """
     if not corpus_path.exists():
         raise FileNotFoundError(f"Corpus not found: {corpus_path}")
 
-    # Count lines for progress bar
     total_articles = sum(1 for line in open(corpus_path, encoding="utf-8") if line.strip())
     print(f"\nChunking {total_articles} articles from {corpus_path.name}...")
 
     all_chunks  = []
     skipped     = 0
-    stats       = {"medlineplus": 0, "pubmed": 0}
+    stats: dict[str, int] = {}
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -278,7 +328,7 @@ def build_chunks(
 
             source = article.get("source", "")
 
-            if source == "medlineplus":
+            if source in ("medlineplus", "kidshealth"):
                 chunks = chunk_medlineplus(article)
             elif source == "pubmed":
                 chunks = chunk_pubmed(article)
@@ -320,6 +370,6 @@ def build_chunks(
 
 if __name__ == "__main__":
     from pathlib import Path
-    corpus = Path("output/corpus_ct.jsonl")
-    output = Path("output/chunks_ct.jsonl")
+    corpus = Path("output/corpus_imaging.jsonl")
+    output = Path("output/chunks_imaging.jsonl")
     build_chunks(corpus, output)

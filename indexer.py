@@ -1,7 +1,7 @@
 """
 indexer.py — Generates embeddings and builds the ChromaDB vector store.
 
-Takes chunks_ct.jsonl as input and produces a persistent Chroma database
+Takes chunks_imaging.jsonl as input and produces a persistent Chroma database
 at output/chroma_db/ ready for semantic search.
 
 Steps:
@@ -29,8 +29,8 @@ from chromadb.config import Settings
 # ── Configuration ─────────────────────────────────────────────────────
 EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 CHROMA_DIR      = Path("output/chroma_db")
-CHUNKS_FILE     = Path("output/chunks_ct.jsonl")
-COLLECTION_NAME = "ct_corpus"
+CHUNKS_FILE     = Path("output/chunks_imaging.jsonl")
+COLLECTION_NAME = "imaging_corpus"
 BATCH_SIZE      = 64    # chunks per embedding batch
                         # higher = faster but more RAM; 64 is safe for 8GB RAM
 
