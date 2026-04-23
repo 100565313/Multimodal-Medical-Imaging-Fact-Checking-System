@@ -160,8 +160,9 @@ def is_valid_article(article: Article, source: str) -> tuple[bool, str]:
 
     Checks applied:
       1. Title exists and is long enough
-      2. Has actual text content (abstract, sections, or both)
+      2. Has actual text content (abstract or sections)
       3. Total word count meets minimum threshold
+      4. Not a duplicate shell (uid collision handled upstream)
     """
     # Guard 1 — title
     if not article.title or len(article.title.strip()) < MIN_TITLE_CHARS:
@@ -169,12 +170,9 @@ def is_valid_article(article: Article, source: str) -> tuple[bool, str]:
 
     # Guard 2 — content presence
     if source == "pubmed":
-        # PubMed articles may have abstract only, PMC sections only, or both
-        has_abstract = bool(article.abstract and article.abstract.strip())
-        has_sections = bool(article.sections)
-        if not has_abstract and not has_sections:
-            return False, "No abstract and no full-text sections"
-    elif source in ("medlineplus", "kidshealth"):
+        if not article.abstract or not article.abstract.strip():
+            return False, "Empty abstract"
+    elif source == "medlineplus":
         valid_sections = [
             s for s in article.sections
             if s.get("text", "").strip()

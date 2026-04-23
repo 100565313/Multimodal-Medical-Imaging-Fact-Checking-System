@@ -2,16 +2,14 @@
 collector.py — Main orchestrator, statistics, and validation.
 
 Usage:
-    python collector.py                     # collect from all sources
+    python collector.py                     # collect everything
     python collector.py --source medline    # MedlinePlus only
-    python collector.py --source pubmed     # PubMed only (abstract + PMC full text)
-    python collector.py --source scrapy     # KidsHealth.org via Scrapy spider
+    python collector.py --source pubmed     # PubMed only
     python collector.py --stats             # show corpus statistics
     python collector.py --validate          # check JSONL integrity
 """
 
 import argparse
-import hashlib
 import json
 from collections import Counter
 from pathlib import Path
@@ -20,91 +18,9 @@ from config import (
     MAX_ARTICLES_MEDLINEPLUS, MAX_ARTICLES_PUBMED,
     MERGED_FILE, OUTPUT_DIR,
 )
-from utils import log, count_articles, Article, save_article, clean_text
-
-
-# ── KidsHealth Scrapy integration ─────────────────────────────────────
-
-def collect_kidshealth() -> list[Article]:
-    """
-    Run the KidsHealth Scrapy spider (scrapy_kh.py) and merge its output
-    into the main JSONL corpus.
-
-    The spider saves to kidshealth_articles.parquet.  We load that file,
-    convert each row to an Article, and append to MERGED_FILE.
-    """
-    try:
-        from scrapy.crawler import CrawlerProcess
-        from scrapy_kh import KidsHealthSpider, OUTPUT_FILE as KH_OUTPUT
-        import pandas as pd
-    except ImportError as e:
-        log.error(
-            f"Scrapy / trafilatura / pandas not installed: {e}\n"
-            "Run: pip install scrapy trafilatura pandas pyarrow"
-        )
-        return []
-
-    from utils import load_existing_uids
-
-    log.info("=== KidsHealth Scrapy spider — starting ===")
-
-    # Run the spider (blocks until done)
-    process = CrawlerProcess(settings={"LOG_LEVEL": "WARNING"})
-    process.crawl(KidsHealthSpider)
-    process.start()
-
-    # Load the parquet output
-    parquet_path = Path(KH_OUTPUT)
-    if not parquet_path.exists():
-        log.warning("KidsHealth spider produced no output file.")
-        return []
-
-    try:
-        df = pd.read_parquet(parquet_path)
-    except Exception as e:
-        log.error(f"Failed to read {parquet_path}: {e}")
-        return []
-
-    existing_uids = load_existing_uids(MERGED_FILE)
-    articles: list[Article] = []
-
-    for _, row in df.iterrows():
-        url   = str(row.get("url", ""))
-        title = str(row.get("title", "")).strip()
-        text  = str(row.get("text", "")).strip()
-
-        if not url or not text:
-            continue
-
-        uid = f"kh_{hashlib.md5(url.encode()).hexdigest()[:12]}"
-        if uid in existing_uids:
-            continue
-
-        art = Article(
-            uid=uid,
-            source="kidshealth",
-            url=url,
-            title=title or url,
-            sections=[{"heading": "Article", "text": clean_text(text)}],
-            modality=str(row.get("modality", "general")),
-        )
-
-        from utils import is_valid_article
-        valid, reason = is_valid_article(art, "kidshealth")
-        if not valid:
-            log.debug(f"  KidsHealth {url[:60]}: skipped — {reason}")
-            continue
-
-        save_article(art, MERGED_FILE)
-        existing_uids.add(uid)
-        articles.append(art)
-        log.info(
-            f"  [{len(articles)}] {art.modality} | "
-            f"{art.word_count():>4}w | {art.title[:55]}"
-        )
-
-    log.info(f"KidsHealth done: {len(articles)} new articles saved")
-    return articles
+from utils import log, count_articles
+from scraper_medlineplus import collect_medlineplus
+from scraper_pubmed import collect_pubmed
 
 
 # ── Statistics ────────────────────────────────────────────────────────
@@ -127,7 +43,6 @@ def compute_stats(filepath: Path) -> dict:
         return {"total_articles": 0}
 
     sources      = Counter()
-    modalities   = Counter()
     word_counts  = []
     has_abstract = 0
     has_sections = 0
@@ -138,7 +53,6 @@ def compute_stats(filepath: Path) -> dict:
 
     for doc in docs:
         sources[doc.get("source", "unknown")] += 1
-        modalities[doc.get("modality", "unknown")] += 1
 
         abstract = doc.get("abstract", "")
         sections = doc.get("sections", [])
@@ -156,6 +70,7 @@ def compute_stats(filepath: Path) -> dict:
             has_year += 1
             years[year] += 1
 
+        # Word count
         if sections:
             full = "\n".join(
                 f"{s.get('heading','')} {s.get('text','')}" for s in sections
@@ -164,13 +79,12 @@ def compute_stats(filepath: Path) -> dict:
             full = f"{doc.get('title','')} {abstract}"
         word_counts.append(len(full.split()))
 
-    total     = len(docs)
+    total = len(docs)
     wc_sorted = sorted(word_counts)
 
     return {
         "total_articles":   total,
         "by_source":        dict(sources),
-        "by_modality":      dict(modalities),
         "word_counts": {
             "min":    wc_sorted[0],
             "max":    wc_sorted[-1],
@@ -184,7 +98,7 @@ def compute_stats(filepath: Path) -> dict:
             "has_mesh_terms": f"{has_mesh}/{total}",
             "has_pub_year":   f"{has_year}/{total}",
         },
-        "avg_sections": (
+        "avg_sections_medlineplus": (
             round(sum(section_counts) / len(section_counts), 1)
             if section_counts else 0
         ),
@@ -198,17 +112,13 @@ def print_stats(stats: dict) -> None:
         log.warning(stats["error"])
         return
     print("\n" + "="*62)
-    print("  IMAGING CORPUS — STATISTICS")
+    print("  CT CORPUS — STATISTICS")
     print("="*62)
     print(f"  Total articles:          {stats['total_articles']}")
     print()
     print("  By source:")
     for src, n in stats["by_source"].items():
         print(f"    {src:<28} {n:>5} articles")
-    print()
-    print("  By modality:")
-    for mod, n in stats.get("by_modality", {}).items():
-        print(f"    {mod:<28} {n:>5} articles")
     print()
     print("  Word counts:")
     wc = stats["word_counts"]
@@ -226,8 +136,8 @@ def print_stats(stats: dict) -> None:
         for yr, n in stats["top_publication_years"].items():
             print(f"    {yr}: {n}")
         print()
-    print(f"  Avg sections (sectioned articles): {stats['avg_sections']}")
-    print(f"  Estimated chunks (~350 tok):        {stats['estimated_chunks_350tok']}")
+    print(f"  Avg sections (MedlinePlus): {stats['avg_sections_medlineplus']}")
+    print(f"  Estimated chunks (~350 tok): {stats['estimated_chunks_350tok']}")
     print("="*62 + "\n")
 
 
@@ -284,18 +194,13 @@ def validate_corpus(filepath: Path) -> bool:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Medical Imaging Corpus Collector (MedlinePlus + PubMed + KidsHealth)"
+        description="CT Corpus Collector v2 (MedlinePlus + PubMed)"
     )
     parser.add_argument(
-        "--source",
-        choices=["medline", "pubmed", "scrapy", "all"],
-        default="all",
-        help="Data source to collect from (default: all)",
+        "--source", choices=["medline", "pubmed", "both"], default="both",
     )
-    parser.add_argument("--stats",    action="store_true",
-                        help="Show corpus statistics")
-    parser.add_argument("--validate", action="store_true",
-                        help="Validate JSONL integrity")
+    parser.add_argument("--stats",    action="store_true")
+    parser.add_argument("--validate", action="store_true")
     parser.add_argument("--max-medline", type=int, default=MAX_ARTICLES_MEDLINEPLUS)
     parser.add_argument("--max-pubmed",  type=int, default=MAX_ARTICLES_PUBMED)
     args = parser.parse_args()
@@ -313,28 +218,21 @@ def main():
         return
 
     log.info("╔══════════════════════════════════════════════╗")
-    log.info("║   Medical Imaging Corpus Collector           ║")
+    log.info("║   CT Corpus Collector v2 — starting          ║")
     log.info(f"║   Output: {MERGED_FILE.name:<35}║")
     log.info("╚══════════════════════════════════════════════╝")
 
     total_new = 0
 
-    if args.source in ("medline", "all"):
-        from scraper_medlineplus import collect_medlineplus
+    if args.source in ("medline", "both"):
         arts = collect_medlineplus(max_articles=args.max_medline)
         total_new += len(arts)
         log.info(f"MedlinePlus: {len(arts)} new articles saved")
 
-    if args.source in ("pubmed", "all"):
-        from scraper_pubmed import collect_pubmed
+    if args.source in ("pubmed", "both"):
         arts = collect_pubmed(max_articles=args.max_pubmed)
         total_new += len(arts)
         log.info(f"PubMed: {len(arts)} new articles saved")
-
-    if args.source in ("scrapy", "all"):
-        arts = collect_kidshealth()
-        total_new += len(arts)
-        log.info(f"KidsHealth: {len(arts)} new articles saved")
 
     log.info(f"\nNew articles this run: {total_new}")
     log.info(f"Total in corpus:       {count_articles(MERGED_FILE)}")

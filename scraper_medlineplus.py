@@ -1,97 +1,55 @@
 """
-scraper_medlineplus.py — MedlinePlus imaging scraper implemented with Scrapy CrawlSpider.
+scraper_medlineplus.py — MedlinePlus CT article scraper (English only).
 
-Architecture:
-  - Scrapy handles request scheduling, URL dedup, depth limiting, concurrency, politeness
-  - BeautifulSoup DOM walking inside callbacks preserves h2/h3 section structure for chunking
-  - Articles are written directly to JSONL in each callback (crash-safe, no intermediate file)
-  - Modality is detected from URL and title; fallback is "general_imaging"
-
-Twisted reactor note:
-  Scrapy's Twisted reactor can only start once per Python process.
-  collect_medlineplus() MUST be called before collect_pubmed() in collector.py.
+Fixes vs v1:
+  - Forces UTF-8 encoding on every response (no more garbled Spanish titles)
+  - Filters out Spanish-language pages discovered during BFS
+  - Multi-layer empty-content guards at section, article, and save level
+  - Cleaner section extraction with minimum word threshold per section
 """
 
-import threading
+from urllib.parse import urljoin, urldefrag, urlparse
 
 from bs4 import BeautifulSoup
-from scrapy.crawler import CrawlerProcess
-from scrapy.linkextractors import LinkExtractor
-from scrapy.spiders import CrawlSpider, Rule
 
 from config import (
+    MEDLINEPLUS_BASE,
     MEDLINEPLUS_CT_SEEDS,
+    MEDLINEPLUS_KEEP_SECTIONS,
     MEDLINEPLUS_SKIP_SECTIONS,
     NON_ENGLISH_TITLE_MARKERS,
     MAX_ARTICLES_MEDLINEPLUS,
     MIN_SECTION_WORDS,
     MIN_SECTIONS_NEEDED,
-    MEDLINEPLUS_DEPTH_LIMIT,
-    MEDLINEPLUS_CONCURRENT_REQUESTS,
-    MEDLINEPLUS_USER_AGENT,
     MERGED_FILE,
 )
 from utils import (
-    Article, log, clean_text, uid_from_url,
+    Article, log, make_session, safe_get,
+    clean_text, uid_from_url,
     save_article, load_existing_uids, is_valid_article,
 )
-
-
-# ── Modality detection ────────────────────────────────────────────────
-
-_MODALITY_SIGNALS: dict[str, list[str]] = {
-    "mri": [
-        "mri", "magnetic resonance", "mra",
-        "/007353", "/007220", "/007447", "/007448",
-        "/007270", "/007271", "/007272",
-        "/mri",
-    ],
-    "ultrasound": [
-        "ultrasound", "sonograph", "echocardiogram",
-        "/003336", "/003341", "/003377", "/003388", "/003397",
-        "/007382", "/007400", "/003339",
-        "/ultrasound",
-    ],
-    "xray": [
-        "x-ray", "xray", "radiograph", "mammograph", "fluoroscop", "absorptiometry",
-        "/003808", "/003342", "/003823", "/003337", "/003343", "/003825", "/007449",
-        "/xrays",
-    ],
-    "nuclear": [
-        "nuclear", "pet scan", "scintigraph", "bone scan", "spect",
-        "/007342", "/003351", "/003682", "/003354",
-        "/nuclearmedicine",
-    ],
-    "ct": [
-        "ct scan", "computed tomography", "cat scan",
-        "/003330", "/007328", "/007369", "/003786", "/003788", "/003789",
-        "/003338", "/003794", "/003783", "/003785", "/007375", "/007372",
-        "/007268", "/003332", "/007273", "/003787", "/007158", "/007159",
-        "/003784", "/003793", "/003781", "/003780", "/003782",
-        "/007160", "/007161", "/007162", "/007163",
-        "/ctscans",
-    ],
-}
-
-
-def detect_modality(url: str, title: str) -> str:
-    """Return modality label from URL and title; falls back to 'general_imaging'."""
-    combined = (url + " " + title).lower()
-    for modality, signals in _MODALITY_SIGNALS.items():
-        if any(sig in combined for sig in signals):
-            return modality
-    return "general_imaging"
 
 
 # ── Language filter ───────────────────────────────────────────────────
 
 def is_english(title: str, url: str) -> bool:
+    """
+    Reject pages that are Spanish translations.
+    MedlinePlus Spanish articles share the same /ency/article/ path
+    but have Spanish titles and often include 'spanish' in their URL
+    or contain accented characters typical of Spanish medical terms.
+    """
+    title_lower = title.lower()
+
+    # URL-based detection
     if "spanish" in url.lower():
         return False
-    title_lower = title.lower()
+
+    # Title-based detection — Spanish medical terms
     for marker in NON_ENGLISH_TITLE_MARKERS:
         if marker.lower() in title_lower:
             return False
+
     return True
 
 
@@ -99,23 +57,36 @@ def is_english(title: str, url: str) -> bool:
 
 def extract_sections(content_div, url: str) -> list[dict]:
     """
-    Walk the DOM and group paragraphs under their nearest h2/h3 heading.
+    Walk the DOM and group paragraphs under their nearest heading.
     Returns list of {"heading": str, "text": str} dicts.
-    Sections with fewer than MIN_SECTION_WORDS words are dropped.
-    Sections whose heading matches MEDLINEPLUS_SKIP_SECTIONS are dropped.
+
+    Empty-content guards applied:
+      - Sections with fewer than MIN_SECTION_WORDS words are dropped
+      - Sections whose heading is in SKIP list are dropped
+      - Headings with no following text are dropped
     """
     sections = []
     current_heading = "Overview"
-    current_paragraphs: list[str] = []
+    current_paragraphs = []
 
-    def flush() -> None:
+    def flush():
+        """Flush accumulated paragraphs into a section if non-empty."""
         if not current_paragraphs:
             return
-        if any(skip in current_heading.lower() for skip in MEDLINEPLUS_SKIP_SECTIONS):
+        heading_lower = current_heading.lower()
+
+        # Skip navigational / non-medical sections
+        if any(skip in heading_lower for skip in MEDLINEPLUS_SKIP_SECTIONS):
             return
+
         text = clean_text(" ".join(current_paragraphs))
-        if len(text.split()) >= MIN_SECTION_WORDS:
-            sections.append({"heading": current_heading, "text": text})
+        word_count = len(text.split())
+
+        if word_count < MIN_SECTION_WORDS:
+            log.debug(f"  Dropping short section '{current_heading}': {word_count} words")
+            return
+
+        sections.append({"heading": current_heading, "text": text})
 
     for tag in content_div.find_all(["h2", "h3", "p", "li"], recursive=True):
         if tag.name in ("h2", "h3"):
@@ -123,178 +94,207 @@ def extract_sections(content_div, url: str) -> list[dict]:
             current_heading = tag.get_text(strip=True)
             current_paragraphs = []
         elif tag.name in ("p", "li"):
+            # Skip very short fragments — dates, breadcrumbs, "Last reviewed:"
             text = tag.get_text(separator=" ", strip=True)
             if len(text.split()) >= 4:
                 current_paragraphs.append(text)
 
-    flush()
+    flush()  # don't forget the last section
     return sections
 
 
-# ── Scrapy Spider ─────────────────────────────────────────────────────
+# ── Page parsers ──────────────────────────────────────────────────────
 
-class MedlinePlusSpider(CrawlSpider):
-    name = "medlineplus_imaging"
-    allowed_domains = ["medlineplus.gov"]
-    start_urls = [u.rstrip("/") for u in MEDLINEPLUS_CT_SEEDS]
+def parse_encyclopedia_article(html: str, url: str) -> Article | None:
+    """Parse /ency/article/ pages — richest content."""
+    soup = BeautifulSoup(html, "html.parser")
 
-    rules = (
-        Rule(
-            LinkExtractor(
-                allow=[r"/ency/article/\d+", r"/ency/patientinstructions/\d+"],
-                deny=[r"/es/", r"spanish", r"/search"],
-            ),
-            callback="parse_article",
-            follow=True,
-        ),
-        Rule(
-            LinkExtractor(
-                allow=[r"/medlineplus/[a-z]+\.html$"],
-                deny=[r"/es/", r"spanish", r"/search"],
-            ),
-            callback="parse_topic",
-            follow=False,
-        ),
+    # Title
+    title_tag = soup.find("h1", class_="with-also") or soup.find("h1")
+    title = title_tag.get_text(strip=True) if title_tag else ""
+
+    # Empty guard: title
+    if not title or len(title) < 5:
+        log.debug(f"No valid title at {url}")
+        return None
+
+    # Language guard: reject Spanish pages
+    if not is_english(title, url):
+        log.debug(f"Skipping non-English: '{title}' ({url})")
+        return None
+
+    # Content div
+    content = (
+        soup.find("div", id="ency-content") or
+        soup.find("article") or
+        soup.find("main")
+    )
+    if not content:
+        log.debug(f"No content div at {url}")
+        return None
+
+    # Remove navigation noise
+    for tag in content.find_all(["nav", "aside", "script", "style", "footer"]):
+        tag.decompose()
+
+    sections = extract_sections(content, url)
+
+    # Empty guard: sections
+    if len(sections) < MIN_SECTIONS_NEEDED:
+        log.debug(f"Too few sections ({len(sections)}) at {url}")
+        return None
+
+    article = Article(
+        uid=uid_from_url(url, "mpl"),
+        source="medlineplus",
+        url=url,
+        title=title,
+        sections=sections,
+        modality="ct",
     )
 
-    custom_settings = {
-        "DEPTH_LIMIT":         MEDLINEPLUS_DEPTH_LIMIT,
-        "CONCURRENT_REQUESTS": MEDLINEPLUS_CONCURRENT_REQUESTS,
-        "DOWNLOAD_DELAY":      0.4,
-        "ROBOTSTXT_OBEY":      False,
-        "USER_AGENT":          MEDLINEPLUS_USER_AGENT,
-        "LOG_LEVEL":           "WARNING",
-    }
+    valid, reason = is_valid_article(article, "medlineplus")
+    if not valid:
+        log.debug(f"Article failed validation ({reason}): {url}")
+        return None
 
-    def __init__(self, max_articles=MAX_ARTICLES_MEDLINEPLUS, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.max_articles  = int(max_articles)
-        self.existing_uids = load_existing_uids(MERGED_FILE)
-        self.saved_count   = 0
-        self._lock         = threading.Lock()
-
-    def parse_article(self, response):
-        if self.saved_count >= self.max_articles:
-            return
-
-        soup = BeautifulSoup(response.text, "html.parser")
-        url  = response.url
-
-        title_tag = soup.find("h1", class_="with-also") or soup.find("h1")
-        title = title_tag.get_text(strip=True) if title_tag else ""
-
-        if not title or len(title) < 5:
-            return
-        if not is_english(title, url):
-            return
-
-        content = (
-            soup.find("div", id="ency-content") or
-            soup.find("article") or
-            soup.find("main")
-        )
-        if not content:
-            return
-
-        for noise in content.find_all(["nav", "aside", "script", "style", "footer"]):
-            noise.decompose()
-
-        sections = extract_sections(content, url)
-        if len(sections) < MIN_SECTIONS_NEEDED:
-            return
-
-        article = Article(
-            uid=uid_from_url(url, "mpl"),
-            source="medlineplus",
-            url=url,
-            title=title,
-            sections=sections,
-            modality=detect_modality(url, title),
-        )
-
-        valid, _ = is_valid_article(article, "medlineplus")
-        if valid:
-            self._save_article(article)
-
-    def parse_topic(self, response):
-        if self.saved_count >= self.max_articles:
-            return
-
-        soup = BeautifulSoup(response.text, "html.parser")
-        url  = response.url
-
-        title_tag = soup.find("h1")
-        title = title_tag.get_text(strip=True) if title_tag else ""
-        if not title or not is_english(title, url):
-            return
-
-        summary = (
-            soup.find("div", class_="topic-summary") or
-            soup.find("div", id="topic-summary") or
-            soup.find("section", class_="topic-body")
-        )
-        paragraphs: list[str] = []
-        if summary:
-            for p in summary.find_all("p"):
-                t = p.get_text(separator=" ", strip=True)
-                if len(t.split()) >= 4:
-                    paragraphs.append(t)
-
-        if not paragraphs:
-            return
-
-        text = clean_text(" ".join(paragraphs))
-        if len(text.split()) < 30:
-            return
-
-        article = Article(
-            uid=uid_from_url(url, "mpl_topic"),
-            source="medlineplus",
-            url=url,
-            title=title,
-            sections=[{"heading": "Overview", "text": text}],
-            modality=detect_modality(url, title),
-        )
-
-        valid, _ = is_valid_article(article, "medlineplus")
-        if valid:
-            self._save_article(article)
-
-    def _save_article(self, article: Article) -> None:
-        with self._lock:
-            if self.saved_count >= self.max_articles:
-                return
-            if article.uid in self.existing_uids:
-                return
-            save_article(article, MERGED_FILE)
-            self.existing_uids.add(article.uid)
-            self.saved_count += 1
-            log.info(
-                f"[{self.saved_count:>3}/{self.max_articles}] MedlinePlus "
-                f"({article.word_count():>5} words) [{article.modality}] "
-                f"{article.title[:55]}"
-            )
+    return article
 
 
-# ── Entry point for collector.py ──────────────────────────────────────
+def parse_topic_page(html: str, url: str) -> Article | None:
+    """Parse /medlineplus/*.html topic overview pages."""
+    soup = BeautifulSoup(html, "html.parser")
 
-def collect_medlineplus(max_articles: int = MAX_ARTICLES_MEDLINEPLUS) -> list:
+    title_tag = soup.find("h1")
+    title = title_tag.get_text(strip=True) if title_tag else ""
+
+    if not title or not is_english(title, url):
+        return None
+
+    # Topic pages have a summary section
+    summary = (
+        soup.find("div", class_="topic-summary") or
+        soup.find("div", id="topic-summary") or
+        soup.find("section", class_="topic-body")
+    )
+
+    paragraphs = []
+    if summary:
+        for p in summary.find_all("p"):
+            t = p.get_text(separator=" ", strip=True)
+            if len(t.split()) >= 4:
+                paragraphs.append(t)
+
+    if not paragraphs:
+        return None
+
+    text = clean_text(" ".join(paragraphs))
+    if len(text.split()) < 30:
+        return None
+
+    article = Article(
+        uid=uid_from_url(url, "mpl_topic"),
+        source="medlineplus",
+        url=url,
+        title=title,
+        sections=[{"heading": "Overview", "text": text}],
+        modality="ct",
+    )
+
+    valid, reason = is_valid_article(article, "medlineplus")
+    if not valid:
+        return None
+
+    return article
+
+
+# ── Link discovery ────────────────────────────────────────────────────
+
+def extract_ency_links(html: str) -> list[str]:
+    """Find all /ency/article/ links on a page for BFS expansion."""
+    soup = BeautifulSoup(html, "html.parser")
+    links = set()
+    for a in soup.find_all("a", href=True):
+        href = a["href"]
+        if "/ency/article/" not in href and "/ency/patientinstructions/" not in href:
+            continue
+        full = urljoin(MEDLINEPLUS_BASE, href)
+        full, _ = urldefrag(full)         # strip #anchor
+        if "medlineplus.gov" in urlparse(full).netloc:
+            links.add(full.rstrip("/"))
+    return list(links)
+
+
+# ── Main collector ────────────────────────────────────────────────────
+
+def collect_medlineplus(max_articles: int = MAX_ARTICLES_MEDLINEPLUS) -> list[Article]:
     """
-    Run MedlinePlusSpider via CrawlerProcess.
-    Returns a list whose length equals the number of new articles saved
-    (collector.py uses only len() on the return value).
-
-    IMPORTANT: Scrapy's Twisted reactor can only start once per Python process.
-    Always call this before collect_pubmed() in collector.py.
+    BFS crawler starting from CT seed URLs.
+    Skips Spanish pages, empty articles, and already-saved UIDs.
     """
+    session = make_session()
+    existing_uids = load_existing_uids(MERGED_FILE)
+
+    visited: set[str] = set()
+    queue: list[str] = [u.rstrip("/") for u in MEDLINEPLUS_CT_SEEDS]
+    articles: list[Article] = []
+
+    skipped_language = 0
+    skipped_empty    = 0
+    skipped_dup      = 0
+
     log.info(f"=== MedlinePlus collector — target: {max_articles} articles ===")
-    log.info(f"Seeds: {len(MEDLINEPLUS_CT_SEEDS)} URLs")
+    log.info(f"Seeds: {len(queue)} URLs")
 
-    process = CrawlerProcess(settings={})
-    crawler = process.create_crawler(MedlinePlusSpider)
-    process.crawl(crawler, max_articles=max_articles)
-    process.start()  # blocks until the spider finishes
+    while queue and len(articles) < max_articles:
+        url = queue.pop(0)
+        url, _ = urldefrag(url)
+        url = url.rstrip("/")
 
-    saved = crawler.spider.saved_count if crawler.spider else 0
-    log.info(f"MedlinePlus done: {saved} articles saved")
-    return [None] * saved
+        if url in visited:
+            continue
+        visited.add(url)
+
+        response = safe_get(session, url)
+        if response is None:
+            continue
+
+        html = response.text
+
+        # Parse according to page type
+        if "/ency/article/" in url or "/ency/patientinstructions/" in url:
+            article = parse_encyclopedia_article(html, url)
+        elif url.endswith(".html") or "/medlineplus/" in url:
+            article = parse_topic_page(html, url)
+        else:
+            article = None
+
+        # Save if valid and not duplicate
+        if article is not None:
+            if article.uid in existing_uids:
+                skipped_dup += 1
+                log.debug(f"Duplicate skipped: {article.uid}")
+            else:
+                save_article(article, MERGED_FILE)
+                existing_uids.add(article.uid)
+                articles.append(article)
+                log.info(
+                    f"[{len(articles):>3}/{max_articles}] MedlinePlus "
+                    f"({article.word_count():>5} words) "
+                    f"{article.title[:60]}"
+                )
+        else:
+            skipped_empty += 1
+
+        # BFS: discover new links
+        for link in extract_ency_links(html):
+            if link not in visited:
+                queue.append(link)
+
+    log.info(
+        f"MedlinePlus done: {len(articles)} saved | "
+        f"skipped: {skipped_empty} empty, {skipped_dup} duplicates, "
+        f"{skipped_language} non-English | "
+        f"visited: {len(visited)} URLs"
+    )
+    return articles
