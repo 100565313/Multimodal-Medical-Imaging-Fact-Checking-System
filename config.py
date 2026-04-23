@@ -14,7 +14,7 @@ LOG_FILE    = OUTPUT_DIR / "collector.log"
 
 # ── Collection limits ─────────────────────────────────────────────────
 MAX_ARTICLES_MEDLINEPLUS = 200
-MAX_ARTICLES_PUBMED      = 500   # spread across 5 modalities
+MAX_ARTICLES_PUBMED      = 400   # reduced — we now fetch full text when possible
 
 # ── Quality filters (empty content guards) ────────────────────────────
 MIN_ABSTRACT_WORDS   = 30    # PubMed abstracts shorter than this are skipped
@@ -34,20 +34,15 @@ MAX_RETRIES            = 3     # retries before giving up on a URL
 PUBMED_BASE   = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
 PUBMED_SEARCH = f"{PUBMED_BASE}/esearch.fcgi"
 PUBMED_FETCH  = f"{PUBMED_BASE}/efetch.fcgi"
-PUBMED_LINK   = f"{PUBMED_BASE}/elink.fcgi"   # used to find PMC IDs for articles
+PUBMED_LINK   = f"{PUBMED_BASE}/elink.fcgi"    # for PMC ID lookup
 PUBMED_BATCH  = 100     # records per EFetch call (NCBI recommends ≤200)
 PMC_BATCH     = 20      # records per PMC EFetch call (full-text XML is large)
 PUBMED_EMAIL  = "research@example.edu"   # good practice — NCBI can contact you
 PUBMED_TOOL   = "ImagingCorpusCollector"
 
 # ── PubMed queries organised by imaging modality ──────────────────────
-# Each modality key maps to a list of MeSH / free-text queries.
-# The collector sets article.modality = key for every article from that group.
-#
-# Format: "term[field]"
-#   [MeSH]  = NCBI controlled vocabulary (preferred)
-#   [tiab]  = title + abstract free text (broadens recall)
-#
+# Format: "term[field]" — [MeSH] = controlled vocabulary, [tiab] = title/abstract
+
 PUBMED_QUERIES_BY_MODALITY: dict[str, list[str]] = {
 
     # ── CT / Computed Tomography ──────────────────────────────────────
@@ -58,7 +53,7 @@ PUBMED_QUERIES_BY_MODALITY: dict[str, list[str]] = {
         '"Tomography, X-Ray Computed"[MeSH] AND "Abdomen"[MeSH]',
         '"Tomography, X-Ray Computed"[MeSH] AND "Spine"[MeSH]',
         '"Angiography, CT"[tiab] OR "CT angiography"[tiab]',
-        '"Dual-Energy Computed Tomography"[MeSH] OR "Dual Energy CT"[tiab]',
+        '"Dual Energy CT"[tiab] OR "Dual-Energy Computed Tomography"[MeSH]',
         '"CT perfusion"[tiab] OR "Perfusion CT"[tiab]',
         '"Low-dose CT"[tiab] OR "Low dose computed tomography"[tiab]',
         '"Tomography, X-Ray Computed"[MeSH] AND "Pulmonary Embolism"[MeSH]',
@@ -68,7 +63,7 @@ PUBMED_QUERIES_BY_MODALITY: dict[str, list[str]] = {
         '"Tomography, X-Ray Computed"[MeSH] AND "Kidney Calculi"[MeSH]',
         '"Radiation Dosage"[MeSH] AND "Tomography, X-Ray Computed"[MeSH]',
         '"Contrast Media"[MeSH] AND "Tomography, X-Ray Computed"[MeSH]',
-        '"CT guided biopsy"[tiab] OR "computed tomography guided biopsy"[tiab]',
+        '"Tomography, X-Ray Computed"[MeSH] AND "Child"[MeSH]',
         '"Tomography, X-Ray Computed"[MeSH] AND "Emergency Medicine"[MeSH]',
     ],
 
@@ -92,13 +87,13 @@ PUBMED_QUERIES_BY_MODALITY: dict[str, list[str]] = {
     "ultrasound": [
         '"Ultrasonography"[MeSH]',
         '"Echocardiography"[MeSH]',
-        '"Ultrasonography, Prenatal"[MeSH]',        # imaging modality — not topic-driven
+        '"Ultrasonography, Prenatal"[MeSH]',
         '"Ultrasonography"[MeSH] AND "Abdomen"[MeSH]',
         '"Ultrasonography, Doppler"[MeSH]',
         '"Point-of-Care Ultrasonography"[tiab] OR "POCUS"[tiab]',
         '"Ultrasonography"[MeSH] AND "Thyroid Gland"[MeSH]',
         '"Ultrasonography"[MeSH] AND "Breast"[MeSH]',
-        '"Contrast-Enhanced Ultrasound"[tiab] OR "CEUS"[tiab]',
+        '"Ultrasound contrast agents"[tiab] OR "microbubble"[tiab]',
     ],
 
     # ── X-ray / Radiography ───────────────────────────────────────────
@@ -110,7 +105,7 @@ PUBMED_QUERIES_BY_MODALITY: dict[str, list[str]] = {
         '"Dual-Energy X-Ray Absorptiometry"[MeSH]',
         '"Radiography"[MeSH] AND "Fractures, Bone"[MeSH]',
         '"Chest radiograph"[tiab] OR "chest X-ray"[tiab]',
-        '"Digital mammography"[tiab] OR "digital breast tomosynthesis"[tiab]',
+        '"Digital mammography"[tiab] OR "tomosynthesis"[tiab]',
     ],
 
     # ── Nuclear Medicine / PET / SPECT ────────────────────────────────
@@ -119,22 +114,21 @@ PUBMED_QUERIES_BY_MODALITY: dict[str, list[str]] = {
         '"Tomography, Emission-Computed, Single-Photon"[MeSH]',
         '"PET-CT"[tiab] OR "PET/CT"[tiab]',
         '"Radionuclide Imaging"[MeSH]',
-        '"Fluorodeoxyglucose F18"[MeSH]',
         '"Nuclear Medicine"[tiab] AND "diagnosis"[tiab]',
+        '"Fluorodeoxyglucose F18"[MeSH]',
     ],
 }
 
-# Flat list used for backward-compatibility (CT only)
+# Flat list used by scraper_pubmed.py (kept for backward compatibility)
 PUBMED_CT_QUERIES = PUBMED_QUERIES_BY_MODALITY["ct"]
 
 # ── MedlinePlus ───────────────────────────────────────────────────────
 MEDLINEPLUS_BASE = "https://medlineplus.gov"
 
-# Seed URLs — covers CT, MRI, ultrasound, X-ray, and nuclear medicine.
-# The BFS crawler will discover additional related articles from each seed.
-MEDLINEPLUS_CT_SEEDS = [
+# Seed URLs — covers CT, MRI, ultrasound, X-ray, nuclear imaging
+MEDLINEPLUS_IMAGING_SEEDS = [
 
-    # ── Topic overview pages ──────────────────────────────────────────
+    # ── Topic overview pages ───────────────────────────────────────────
     "https://medlineplus.gov/ctscans.html",
     "https://medlineplus.gov/mri.html",
     "https://medlineplus.gov/xrays.html",
@@ -142,7 +136,7 @@ MEDLINEPLUS_CT_SEEDS = [
     "https://medlineplus.gov/nuclearmedicine.html",
     "https://medlineplus.gov/radiationexposure.html",
 
-    # ── CT — procedure & body region ─────────────────────────────────
+    # ── CT — general & body regions ───────────────────────────────────
     "https://medlineplus.gov/ency/article/003330.htm",   # CT scan — general
     "https://medlineplus.gov/ency/article/007328.htm",   # CT with contrast
     "https://medlineplus.gov/ency/article/007369.htm",   # Low-dose CT lung
@@ -171,8 +165,9 @@ MEDLINEPLUS_CT_SEEDS = [
     "https://medlineplus.gov/ency/article/007162.htm",   # CT angio — head/neck
     "https://medlineplus.gov/ency/article/007163.htm",   # CT angio — arms/legs
 
-    # ── MRI — procedure & body region ────────────────────────────────
+    # ── MRI — general & body regions ──────────────────────────────────
     "https://medlineplus.gov/ency/article/003335.htm",   # MRI — general
+    "https://medlineplus.gov/ency/article/003781.htm",   # Spine MRI (lumbar)
     "https://medlineplus.gov/ency/article/007220.htm",   # Cardiac MRI
     "https://medlineplus.gov/ency/article/007353.htm",   # MRI — brain
     "https://medlineplus.gov/ency/article/007270.htm",   # MRI — breast
@@ -181,7 +176,7 @@ MEDLINEPLUS_CT_SEEDS = [
     "https://medlineplus.gov/ency/article/007447.htm",   # MRI — knee
     "https://medlineplus.gov/ency/article/007448.htm",   # MRI — shoulder
 
-    # ── Ultrasound — procedure & clinical use ─────────────────────────
+    # ── Ultrasound / Sonography ───────────────────────────────────────
     "https://medlineplus.gov/ency/article/003336.htm",   # Abdominal ultrasound
     "https://medlineplus.gov/ency/article/003341.htm",   # Echocardiogram
     "https://medlineplus.gov/ency/article/003377.htm",   # Obstetric ultrasound
@@ -201,12 +196,13 @@ MEDLINEPLUS_CT_SEEDS = [
     "https://medlineplus.gov/ency/article/007449.htm",   # Upper GI series
 
     # ── Nuclear Medicine / PET / SPECT ────────────────────────────────
+    "https://medlineplus.gov/ency/article/003330.htm",   # Nuclear scan — general
     "https://medlineplus.gov/ency/article/007342.htm",   # PET scan
     "https://medlineplus.gov/ency/article/003351.htm",   # Bone scan
     "https://medlineplus.gov/ency/article/003682.htm",   # Thyroid scan
     "https://medlineplus.gov/ency/article/003354.htm",   # Lung scan (V/Q)
 
-    # ── Imaging in specific clinical conditions ────────────────────────
+    # ── CT & other imaging in specific conditions ─────────────────────
     "https://medlineplus.gov/ency/article/000140.htm",   # Pulmonary embolism
     "https://medlineplus.gov/ency/article/000479.htm",   # Kidney stones
     "https://medlineplus.gov/ency/article/000256.htm",   # Appendicitis
@@ -225,6 +221,9 @@ MEDLINEPLUS_CT_SEEDS = [
     "https://medlineplus.gov/ency/article/007245.htm",   # Radiation sickness
     "https://medlineplus.gov/ency/article/000481.htm",   # Contrast nephropathy
 ]
+
+# Kept for backward compatibility — points to the same list
+MEDLINEPLUS_CT_SEEDS = MEDLINEPLUS_IMAGING_SEEDS
 
 # ── Section headings to keep (MedlinePlus encyclopedia articles) ──────
 MEDLINEPLUS_KEEP_SECTIONS = {
@@ -260,13 +259,7 @@ MEDLINEPLUS_SKIP_SECTIONS = {
     "go to",
 }
 
-# ── Scrapy crawler settings (MedlinePlus spider) ──────────────────────
-MEDLINEPLUS_DEPTH_LIMIT         = 3    # BFS depth from each seed URL
-MEDLINEPLUS_CONCURRENT_REQUESTS = 8    # parallel in-flight requests
-MEDLINEPLUS_USER_AGENT          = "MedicalImagingCorpus/1.0"
-
-# Reject articles whose title contains these strings (Spanish / non-English pages)
-# MedlinePlus BFS will discover Spanish versions — we filter them out
+# Reject articles whose title contains these strings (Spanish / non-English)
 NON_ENGLISH_TITLE_MARKERS = [
     "tomografía", "tomografia", "angiotomografía", "angiotomografia",
     "resonancia", "gammagrafía", "gammagrafia", "cistografía", "cistografia",

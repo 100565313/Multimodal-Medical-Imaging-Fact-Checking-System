@@ -4,6 +4,12 @@ beautifulsoup4==4.12.3
 urllib3==2.2.1
 scrapy>=2.11.0
 
+# ── KidsHealth Scrapy spider ───────────────────────────────────────────
+scrapy>=2.11.0
+trafilatura>=1.8.0
+pandas>=2.0.0
+pyarrow>=14.0.0
+
 # ── Chunking + Embeddings + Vector Store ──────────────────────────────
 sentence-transformers==3.3.1
 chromadb==0.6.3

@@ -38,7 +38,7 @@ class Chunk:
     url:        str          # link to original article
     title:      str          # article title
     section:    str          # section heading (MedlinePlus) or "Abstract" (PubMed)
-    modality:   str          # "ct" | "mri" | "ultrasound" | "xray" | "nuclear"
+    modality:   str          # "ct" | "mri" | "ultrasound" | "xray" | "nuclear" | "general"
 
     # Extra metadata for filtering / evaluation
     pmid:       str  = ""
@@ -195,21 +195,16 @@ def chunk_pubmed(article: dict) -> list[Chunk]:
     """
     Chunk a PubMed article, preferring full-text sections over abstract.
 
-    Path A — PMC full text (preferred):
-        If the article was enriched with open-access PMC body sections,
-        each section is chunked like a MedlinePlus section: one chunk per
-        section, sentence-window splitting when a section exceeds
-        MAX_CHUNK_WORDS. All PubMed metadata (pmid, journal, year, MeSH)
-        is preserved on every chunk.
+    If the article was enriched with PMC full-text sections, each section
+    is chunked exactly like a MedlinePlus section (semantic boundaries
+    preserved, with sentence-window splitting for long sections).
 
-    Path B — abstract only (fallback):
-        Used when no PMC full text is available (~60-65 % of articles).
-        The abstract is split into sentence windows with one-sentence overlap
-        and the title is prepended to the first chunk for full context.
+    Falls back to abstract-based sentence-window chunking when no
+    full-text sections are available.
     """
-    uid   = article["uid"]
-    title = article.get("title", "").strip()
-    meta  = {
+    uid    = article["uid"]
+    title  = article.get("title", "").strip()
+    meta   = {
         "source":     article["source"],
         "url":        article["url"],
         "title":      title,
@@ -223,7 +218,7 @@ def chunk_pubmed(article: dict) -> list[Chunk]:
     # ── Path A: PMC full-text sections ───────────────────────────────
     sections = article.get("sections", [])
     if sections:
-        chunks: list[Chunk] = []
+        chunks = []
         for sec in sections:
             heading = sec.get("heading", "Content")
             text    = sec.get("text", "").strip()
@@ -265,11 +260,12 @@ def chunk_pubmed(article: dict) -> list[Chunk]:
         if chunks:
             return chunks
 
-    # ── Path B: abstract fallback ─────────────────────────────────────
+    # ── Path B: abstract only (fallback) ─────────────────────────────
     abstract = article.get("abstract", "").strip()
     if not abstract:
         return []
 
+    # Prepend title so the first chunk always carries full context
     full_text = f"{title}. {abstract}" if title else abstract
     sentences = split_sentences(full_text)
     windows   = split_into_windows(sentences, MAX_CHUNK_WORDS, OVERLAP_SENTENCES)
@@ -299,19 +295,20 @@ def build_chunks(
     """
     Read corpus_imaging.jsonl, chunk every article, write chunks_imaging.jsonl.
 
-    Progress bar shows per-article progress.
-    Stats at the end show chunk distribution per source.
+    Handles three source types:
+      - medlineplus  → section-based chunking
+      - kidshealth   → section-based chunking (same logic)
+      - pubmed       → full-text sections when available, abstract fallback
     """
     if not corpus_path.exists():
         raise FileNotFoundError(f"Corpus not found: {corpus_path}")
 
-    # Count lines for progress bar
     total_articles = sum(1 for line in open(corpus_path, encoding="utf-8") if line.strip())
     print(f"\nChunking {total_articles} articles from {corpus_path.name}...")
 
     all_chunks  = []
     skipped     = 0
-    stats       = {"medlineplus": 0, "pubmed": 0}
+    stats: dict[str, int] = {}
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -330,7 +327,7 @@ def build_chunks(
 
             source = article.get("source", "")
 
-            if source == "medlineplus":
+            if source in ("medlineplus", "kidshealth"):
                 chunks = chunk_medlineplus(article)
             elif source == "pubmed":
                 chunks = chunk_pubmed(article)

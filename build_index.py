@@ -10,8 +10,8 @@ Usage:
 
 This is the script you run after collecting the corpus.
 Output:
-    output/chunks_ct.jsonl   — chunked corpus (human-readable)
-    output/chroma_db/        — vector database (ready for RAG)
+    output/chunks_imaging.jsonl — chunked corpus (human-readable)
+    output/chroma_db/           — vector database (ready for RAG)
 """
 
 import argparse

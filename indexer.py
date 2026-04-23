@@ -1,7 +1,7 @@
 """
 indexer.py — Generates embeddings and builds the ChromaDB vector store.
 
-Takes chunks_ct.jsonl as input and produces a persistent Chroma database
+Takes chunks_imaging.jsonl as input and produces a persistent Chroma database
 at output/chroma_db/ ready for semantic search.
 
 Steps:
