@@ -15,7 +15,6 @@ Why prefer full text:
   - Falls back to abstract when PMC full text is unavailable
 """
 
-import time
 import xml.etree.ElementTree as ET
 from typing import Optional
 
@@ -30,7 +29,6 @@ from config import (
 from utils import (
     Article, log, make_session, safe_get,
     clean_text, save_article, load_existing_uids, is_valid_article,
-    SLEEP_BETWEEN_REQUESTS,
 )
 
 # PMC sections that add no factual content
@@ -272,7 +270,10 @@ def parse_pubmed_xml(xml_text: str, query_used: str, modality: str) -> list[Arti
         abstract_parts = []
         abstract_el = article_el.find("Abstract")
         if abstract_el is not None:
-            for ab_text in abstract_el.findall("AbstractText"):
+            ab_texts = abstract_el.findall("AbstractText")
+            nonempty = [ab for ab in ab_texts if "".join(ab.itertext()).strip()]
+            all_labeled = nonempty and all(ab.get("Label") for ab in nonempty)
+            for ab_text in ab_texts:
                 label = ab_text.get("Label", "")
                 text  = "".join(ab_text.itertext()).strip()
                 if text:
@@ -315,7 +316,7 @@ def parse_pubmed_xml(xml_text: str, query_used: str, modality: str) -> list[Arti
                 if descriptor is not None:
                     mesh_terms.append(descriptor.text.strip())
 
-        article = Article(
+        articles.append(Article(
             uid=f"pmid_{pmid}",
             source="pubmed",
             url=f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/",

@@ -28,7 +28,7 @@ SLEEP_BETWEEN_REQUESTS = 0.4   # seconds between requests (~2.5 req/s, NIH asks 
 SLEEP_ON_ERROR         = 5.0   # seconds to wait after an HTTP error
 MAX_RETRIES            = 3     # retries before giving up on a URL
 
-# ── PubMed E-utilities API ────────────────────────────────────────────
+# ── PubMed / PMC E-utilities API ──────────────────────────────────────
 # Official NCBI API — always available, no authentication needed
 # Docs: https://www.ncbi.nlm.nih.gov/books/NBK25499/
 PUBMED_BASE   = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils"
@@ -36,6 +36,7 @@ PUBMED_SEARCH = f"{PUBMED_BASE}/esearch.fcgi"
 PUBMED_FETCH  = f"{PUBMED_BASE}/efetch.fcgi"
 PUBMED_LINK   = f"{PUBMED_BASE}/elink.fcgi"    # for PMC ID lookup
 PUBMED_BATCH  = 100     # records per EFetch call (NCBI recommends ≤200)
+PMC_BATCH     = 20      # records per PMC EFetch call (full-text XML is large)
 PUBMED_EMAIL  = "research@example.edu"   # good practice — NCBI can contact you
 PUBMED_TOOL   = "ImagingCorpusCollector"
 
@@ -137,7 +138,7 @@ MEDLINEPLUS_IMAGING_SEEDS = [
 
     # ── CT — general & body regions ───────────────────────────────────
     "https://medlineplus.gov/ency/article/003330.htm",   # CT scan — general
-    "https://medlineplus.gov/ency/article/007328.htm",   # CT with contrast dye
+    "https://medlineplus.gov/ency/article/007328.htm",   # CT with contrast
     "https://medlineplus.gov/ency/article/007369.htm",   # Low-dose CT lung
     "https://medlineplus.gov/ency/article/003786.htm",   # Head CT
     "https://medlineplus.gov/ency/article/003788.htm",   # Chest CT

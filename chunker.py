@@ -283,7 +283,6 @@ def chunk_pubmed(article: dict) -> list[Chunk]:
             word_count  = wc,
             **meta,
         ))
-
     return chunks
 
 
