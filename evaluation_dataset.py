@@ -1,355 +1,470 @@
 """
-evaluation_dataset.py — Ground-truth dataset for RAG fact-checking evaluation.
+evaluation_dataset.py — Ground-truth dataset for multimodal RAG fact-checking.
 
-40 claims about CT and medical imaging diagnostics.
-Labels based on MedlinePlus and PubMed content (the actual corpus sources).
+50 claims about diagnostic medical imaging:
+- CT
+- MRI
+- Ultrasound
+- X-ray / mammography / fluoroscopy
+- Nuclear medicine / PET / SPECT
 
 Distribution:
-  TRUE                   : 16 claims  (40%)
-  FALSE                  : 16 claims  (40%)
-  NOT ENOUGH INFORMATION :  8 claims  (20%)
-
-Usage:
-    from evaluation_dataset import EVALUATION_CLAIMS
-    for item in EVALUATION_CLAIMS:
-        claim      = item["claim"]
-        expected   = item["expected_verdict"]   # "TRUE" | "FALSE" | "NOT ENOUGH INFORMATION"
-        difficulty = item["difficulty"]         # "easy" | "medium" | "hard"
-        category   = item["category"]
-        notes      = item["notes"]
+  TRUE                   : 20 claims
+  FALSE                  : 20 claims
+  NOT ENOUGH INFORMATION : 10 claims
 """
 
 EVALUATION_CLAIMS = [
-
-    # ══════════════════════════════════════════════════════════════════
-    # TRUE — clearly supported by MedlinePlus / PubMed CT articles
-    # ══════════════════════════════════════════════════════════════════
-
+    # TRUE
     {
         "claim": "CT scans use ionizing radiation to produce images of the body.",
         "expected_verdict": "TRUE",
         "difficulty": "easy",
-        "category": "CT basics",
-        "notes": "Core fact in every MedlinePlus CT article.",
+        "category": "radiation",
+        "modality": "ct",
+        "notes": "Basic CT mechanism.",
     },
     {
-        "claim": "Patients are usually asked to lie still on a table that slides into the CT scanner.",
+        "claim": "A CT scan can produce cross-sectional images of the body.",
         "expected_verdict": "TRUE",
         "difficulty": "easy",
-        "category": "CT procedure",
-        "notes": "Standard procedure description on MedlinePlus.",
+        "category": "mechanism",
+        "modality": "ct",
+        "notes": "General CT definition.",
     },
     {
-        "claim": "A CT scan of the chest can be used to detect lung cancer.",
+        "claim": "Contrast dye may be injected intravenously before some CT scans.",
         "expected_verdict": "TRUE",
         "difficulty": "easy",
-        "category": "CT clinical use",
-        "notes": "Covered in lung cancer and chest CT articles on MedlinePlus.",
+        "category": "contrast",
+        "modality": "ct",
+        "notes": "Common CT contrast claim.",
     },
     {
-        "claim": "Low-dose CT of the lungs is recommended as a screening tool for lung cancer in high-risk individuals.",
+        "claim": "Low-dose CT can be used for lung cancer screening in high-risk people.",
         "expected_verdict": "TRUE",
         "difficulty": "medium",
-        "category": "CT screening",
-        "notes": "MedlinePlus article 007369 covers low-dose CT lung screening.",
+        "category": "clinical use",
+        "modality": "ct",
+        "notes": "Low-dose CT screening claim.",
     },
     {
-        "claim": "Contrast dye may be injected intravenously before a CT scan to improve visibility of certain structures.",
+        "claim": "MRI uses strong magnets and radio waves to create images.",
         "expected_verdict": "TRUE",
         "difficulty": "easy",
-        "category": "CT contrast",
-        "notes": "Standard MedlinePlus content on CT with contrast.",
+        "category": "mechanism",
+        "modality": "mri",
+        "notes": "Basic MRI mechanism.",
     },
     {
-        "claim": "CT scans produce cross-sectional images of the body.",
+        "claim": "MRI does not use ionizing radiation.",
         "expected_verdict": "TRUE",
         "difficulty": "easy",
-        "category": "CT basics",
-        "notes": "Fundamental definition of CT imaging.",
+        "category": "radiation",
+        "modality": "mri",
+        "notes": "MRI radiation safety claim.",
     },
     {
-        "claim": "Patients with kidney problems may need special precautions before receiving contrast dye for a CT scan.",
+        "claim": "Patients with certain implanted metal devices may need special screening before MRI.",
         "expected_verdict": "TRUE",
         "difficulty": "medium",
-        "category": "CT contrast",
-        "notes": "Contrast nephropathy article on MedlinePlus.",
+        "category": "safety",
+        "modality": "mri",
+        "notes": "MRI contraindication/safety claim.",
     },
     {
-        "claim": "A CT scan can help diagnose appendicitis.",
-        "expected_verdict": "TRUE",
-        "difficulty": "easy",
-        "category": "CT clinical use",
-        "notes": "Covered in MedlinePlus appendicitis and abdominal CT articles.",
-    },
-    {
-        "claim": "CT angiography can visualize blood vessels without traditional invasive catheterization.",
+        "claim": "Gadolinium contrast may be used in some MRI exams.",
         "expected_verdict": "TRUE",
         "difficulty": "medium",
-        "category": "CT angiography",
-        "notes": "MedlinePlus CT angiography articles.",
+        "category": "contrast",
+        "modality": "mri",
+        "notes": "MRI contrast claim.",
     },
     {
-        "claim": "Head CT scans are commonly used to evaluate patients after a head injury.",
+        "claim": "Ultrasound uses high-frequency sound waves to make images.",
         "expected_verdict": "TRUE",
         "difficulty": "easy",
-        "category": "CT clinical use",
-        "notes": "Standard use case described in head CT MedlinePlus article.",
+        "category": "mechanism",
+        "modality": "ultrasound",
+        "notes": "Basic ultrasound mechanism.",
     },
     {
-        "claim": "CT scans expose patients to higher radiation doses than standard X-rays.",
+        "claim": "Pregnancy ultrasound uses sound waves to create a picture of the baby.",
+        "expected_verdict": "TRUE",
+        "difficulty": "easy",
+        "category": "clinical use",
+        "modality": "ultrasound",
+        "notes": "Pregnancy ultrasound claim.",
+    },
+    {
+        "claim": "Doppler ultrasound can be used to evaluate blood flow.",
         "expected_verdict": "TRUE",
         "difficulty": "medium",
-        "category": "CT radiation",
-        "notes": "Covered in radiation exposure and CT safety articles.",
+        "category": "clinical use",
+        "modality": "ultrasound",
+        "notes": "Doppler ultrasound use.",
     },
     {
-        "claim": "A CT scan can detect kidney stones.",
-        "expected_verdict": "TRUE",
-        "difficulty": "easy",
-        "category": "CT clinical use",
-        "notes": "Kidney stones article and CT urography on MedlinePlus.",
-    },
-    {
-        "claim": "Patients may be asked to avoid eating or drinking for several hours before a CT scan with contrast.",
+        "claim": "Echocardiography is an ultrasound test used to examine the heart.",
         "expected_verdict": "TRUE",
         "difficulty": "medium",
-        "category": "CT preparation",
-        "notes": "Standard preparation instructions on MedlinePlus.",
+        "category": "clinical use",
+        "modality": "ultrasound",
+        "notes": "Echo is ultrasound-based.",
     },
     {
-        "claim": "CT scans can show the size, shape, and position of internal organs.",
+        "claim": "X-rays use a form of radiation to create images of structures inside the body.",
         "expected_verdict": "TRUE",
         "difficulty": "easy",
-        "category": "CT basics",
-        "notes": "General CT description on MedlinePlus.",
+        "category": "radiation",
+        "modality": "xray",
+        "notes": "Basic X-ray mechanism.",
     },
     {
-        "claim": "Pulmonary embolism can be diagnosed using CT pulmonary angiography.",
+        "claim": "Chest X-rays can be used to look at the lungs and heart.",
+        "expected_verdict": "TRUE",
+        "difficulty": "easy",
+        "category": "clinical use",
+        "modality": "xray",
+        "notes": "Common chest X-ray use.",
+    },
+    {
+        "claim": "Mammography is an X-ray imaging test used to examine breast tissue.",
+        "expected_verdict": "TRUE",
+        "difficulty": "easy",
+        "category": "clinical use",
+        "modality": "xray",
+        "notes": "Mammography basics.",
+    },
+    {
+        "claim": "Fluoroscopy uses X-rays to create moving images of internal structures.",
         "expected_verdict": "TRUE",
         "difficulty": "medium",
-        "category": "CT clinical use",
-        "notes": "Pulmonary embolism and CT angiography articles on MedlinePlus.",
+        "category": "mechanism",
+        "modality": "xray",
+        "notes": "Fluoroscopy mechanism.",
     },
     {
-        "claim": "Metal objects such as jewelry should be removed before a CT scan.",
+        "claim": "PET scans use a radioactive substance called a tracer.",
         "expected_verdict": "TRUE",
         "difficulty": "easy",
-        "category": "CT preparation",
-        "notes": "Standard preparation instructions.",
+        "category": "mechanism",
+        "modality": "nuclear",
+        "notes": "Basic PET mechanism.",
+    },
+    {
+        "claim": "A PET scan may be used in cancer evaluation.",
+        "expected_verdict": "TRUE",
+        "difficulty": "easy",
+        "category": "clinical use",
+        "modality": "nuclear",
+        "notes": "PET common clinical use.",
+    },
+    {
+        "claim": "Nuclear medicine imaging can involve radioactive material.",
+        "expected_verdict": "TRUE",
+        "difficulty": "easy",
+        "category": "mechanism",
+        "modality": "nuclear",
+        "notes": "Basic nuclear medicine mechanism.",
+    },
+    {
+        "claim": "A bone scan is a nuclear imaging test that uses a radioactive tracer.",
+        "expected_verdict": "TRUE",
+        "difficulty": "medium",
+        "category": "clinical use",
+        "modality": "nuclear",
+        "notes": "Bone scan mechanism.",
     },
 
-    # ══════════════════════════════════════════════════════════════════
-    # FALSE — contradicted by MedlinePlus / PubMed CT articles
-    # ══════════════════════════════════════════════════════════════════
-
+    # FALSE
     {
         "claim": "CT scans do not use any form of radiation.",
         "expected_verdict": "FALSE",
         "difficulty": "easy",
-        "category": "CT basics",
-        "notes": "Directly contradicts core CT definition.",
+        "category": "radiation",
+        "modality": "ct",
+        "notes": "Contradicts CT radiation evidence.",
     },
     {
-        "claim": "CT scans are completely safe for pregnant women with no risk to the fetus.",
+        "claim": "CT scans are completely safe for pregnant women with no possible risk to the fetus.",
         "expected_verdict": "FALSE",
         "difficulty": "medium",
-        "category": "CT radiation",
-        "notes": "MedlinePlus consistently warns about radiation risk during pregnancy.",
+        "category": "safety",
+        "modality": "ct",
+        "notes": "Absolute pregnancy safety claim.",
     },
     {
-        "claim": "A CT scan is the same procedure as an MRI scan.",
+        "claim": "CT and MRI are the same imaging procedure.",
         "expected_verdict": "FALSE",
         "difficulty": "easy",
-        "category": "CT vs other imaging",
-        "notes": "CT uses X-rays; MRI uses magnetic fields. Distinct modalities.",
-    },
-    {
-        "claim": "Contrast dye used in CT scans is always safe and never causes allergic reactions.",
-        "expected_verdict": "FALSE",
-        "difficulty": "medium",
-        "category": "CT contrast",
-        "notes": "MedlinePlus lists allergic reactions as a known risk of contrast.",
-    },
-    {
-        "claim": "CT scans can diagnose all types of cancer with 100% accuracy.",
-        "expected_verdict": "FALSE",
-        "difficulty": "easy",
-        "category": "CT clinical use",
-        "notes": "No diagnostic tool has 100% accuracy; CT has known limitations.",
+        "category": "modality comparison",
+        "modality": "multi",
+        "notes": "CT and MRI use different mechanisms.",
     },
     {
         "claim": "Low-dose CT exposes patients to more radiation than a standard CT scan.",
         "expected_verdict": "FALSE",
         "difficulty": "medium",
-        "category": "CT radiation",
-        "notes": "Low-dose CT is specifically designed to reduce radiation exposure.",
+        "category": "radiation",
+        "modality": "ct",
+        "notes": "Low-dose CT is intended to reduce dose.",
     },
     {
         "claim": "MRI scans use ionizing radiation just like CT scans.",
         "expected_verdict": "FALSE",
         "difficulty": "easy",
-        "category": "CT vs other imaging",
-        "notes": "MRI uses magnetic fields and radio waves, not ionizing radiation.",
+        "category": "radiation",
+        "modality": "multi",
+        "notes": "MRI does not use ionizing radiation.",
     },
     {
-        "claim": "Patients must be sedated for every CT scan procedure.",
+        "claim": "MRI images are produced using high-frequency sound waves.",
         "expected_verdict": "FALSE",
         "difficulty": "easy",
-        "category": "CT procedure",
-        "notes": "Sedation is not routine; CT is typically quick and non-invasive.",
+        "category": "mechanism",
+        "modality": "mri",
+        "notes": "Sound waves correspond to ultrasound, not MRI.",
     },
     {
-        "claim": "CT scans cannot detect bone fractures.",
+        "claim": "Every patient must be sedated before an MRI scan.",
         "expected_verdict": "FALSE",
-        "difficulty": "easy",
-        "category": "CT clinical use",
-        "notes": "CT is highly effective for detecting complex fractures.",
+        "difficulty": "medium",
+        "category": "procedure",
+        "modality": "mri",
+        "notes": "Sedation is not routine for every MRI.",
+    },
+    {
+        "claim": "Gadolinium contrast is always required for every MRI examination.",
+        "expected_verdict": "FALSE",
+        "difficulty": "medium",
+        "category": "contrast",
+        "modality": "mri",
+        "notes": "Absolute contrast claim.",
     },
     {
         "claim": "Ultrasound uses ionizing radiation to generate images.",
         "expected_verdict": "FALSE",
         "difficulty": "easy",
-        "category": "CT vs other imaging",
-        "notes": "Ultrasound uses sound waves, not radiation.",
+        "category": "radiation",
+        "modality": "ultrasound",
+        "notes": "Ultrasound uses sound waves.",
     },
     {
-        "claim": "A CT scan of the abdomen cannot help diagnose diverticulitis.",
-        "expected_verdict": "FALSE",
-        "difficulty": "medium",
-        "category": "CT clinical use",
-        "notes": "Abdominal CT is a primary tool for diagnosing diverticulitis.",
-    },
-    {
-        "claim": "Contrast dye for CT scans can only be administered orally.",
-        "expected_verdict": "FALSE",
-        "difficulty": "medium",
-        "category": "CT contrast",
-        "notes": "Contrast can be given IV, orally, or rectally depending on the scan.",
-    },
-    {
-        "claim": "CT scans produce the same type of images as standard X-rays with no additional detail.",
-        "expected_verdict": "FALSE",
-        "difficulty": "medium",
-        "category": "CT basics",
-        "notes": "CT provides cross-sectional 3D detail far beyond plain X-rays.",
-    },
-    {
-        "claim": "There is no radiation risk associated with repeated CT scans over a lifetime.",
-        "expected_verdict": "FALSE",
-        "difficulty": "medium",
-        "category": "CT radiation",
-        "notes": "Cumulative radiation exposure is a documented concern in MedlinePlus.",
-    },
-    {
-        "claim": "CT scans are routinely used to monitor fetal development during pregnancy.",
-        "expected_verdict": "FALSE",
-        "difficulty": "medium",
-        "category": "CT clinical use",
-        "notes": "Ultrasound, not CT, is used for fetal monitoring due to radiation risk.",
-    },
-    {
-        "claim": "A patient can move freely inside the CT scanner during image acquisition.",
+        "claim": "Pregnancy ultrasound uses X-rays to image the fetus.",
         "expected_verdict": "FALSE",
         "difficulty": "easy",
-        "category": "CT procedure",
-        "notes": "Patients must remain still to avoid motion artifacts.",
-    },
-
-    # ══════════════════════════════════════════════════════════════════
-    # NOT ENOUGH INFORMATION — topic outside corpus scope
-    # ══════════════════════════════════════════════════════════════════
-
-    {
-        "claim": "CT scans are more cost-effective than MRI scans in all clinical scenarios.",
-        "expected_verdict": "NOT ENOUGH INFORMATION",
-        "difficulty": "hard",
-        "category": "CT economics",
-        "notes": "Cost-effectiveness comparisons are not covered in the MedlinePlus corpus.",
+        "category": "radiation",
+        "modality": "ultrasound",
+        "notes": "Pregnancy ultrasound uses sound waves.",
     },
     {
-        "claim": "The global CT scanner market is expected to grow by 5% annually.",
+        "claim": "Doppler ultrasound cannot provide information about blood flow.",
+        "expected_verdict": "FALSE",
+        "difficulty": "medium",
+        "category": "clinical use",
+        "modality": "ultrasound",
+        "notes": "Contradicts Doppler use.",
+    },
+    {
+        "claim": "Echocardiography is a CT scan of the heart.",
+        "expected_verdict": "FALSE",
+        "difficulty": "medium",
+        "category": "modality comparison",
+        "modality": "multi",
+        "notes": "Echo is ultrasound, not CT.",
+    },
+    {
+        "claim": "X-rays use magnetic fields and radio waves instead of radiation.",
+        "expected_verdict": "FALSE",
+        "difficulty": "easy",
+        "category": "mechanism",
+        "modality": "xray",
+        "notes": "Confuses X-ray with MRI.",
+    },
+    {
+        "claim": "Mammography is an MRI test and does not involve X-rays.",
+        "expected_verdict": "FALSE",
+        "difficulty": "easy",
+        "category": "modality comparison",
+        "modality": "xray",
+        "notes": "Mammography is X-ray imaging.",
+    },
+    {
+        "claim": "Chest X-rays are used only to image bones and never the lungs.",
+        "expected_verdict": "FALSE",
+        "difficulty": "medium",
+        "category": "clinical use",
+        "modality": "xray",
+        "notes": "Absolute claim contradicted by chest X-ray use.",
+    },
+    {
+        "claim": "Fluoroscopy never uses X-rays.",
+        "expected_verdict": "FALSE",
+        "difficulty": "easy",
+        "category": "mechanism",
+        "modality": "xray",
+        "notes": "Fluoroscopy uses X-rays.",
+    },
+    {
+        "claim": "PET scans never involve radioactive tracers.",
+        "expected_verdict": "FALSE",
+        "difficulty": "easy",
+        "category": "mechanism",
+        "modality": "nuclear",
+        "notes": "PET uses a radioactive tracer.",
+    },
+    {
+        "claim": "Nuclear medicine imaging is identical to standard ultrasound.",
+        "expected_verdict": "FALSE",
+        "difficulty": "medium",
+        "category": "modality comparison",
+        "modality": "multi",
+        "notes": "Different mechanisms.",
+    },
+    {
+        "claim": "A bone scan is an MRI test that uses magnets instead of radioactive tracers.",
+        "expected_verdict": "FALSE",
+        "difficulty": "medium",
+        "category": "modality comparison",
+        "modality": "nuclear",
+        "notes": "Bone scan is nuclear medicine.",
+    },
+    {
+        "claim": "PET scans are completely harmless and expose the patient to no radiation.",
+        "expected_verdict": "FALSE",
+        "difficulty": "medium",
+        "category": "safety",
+        "modality": "nuclear",
+        "notes": "Absolute no-radiation claim.",
+    },
+
+    # NOT ENOUGH INFORMATION
+    {
+        "claim": "The global CT scanner market will grow by exactly 5 percent annually over the next decade.",
         "expected_verdict": "NOT ENOUGH INFORMATION",
         "difficulty": "easy",
-        "category": "CT market",
-        "notes": "Market data is completely outside the scope of the medical corpus.",
+        "category": "market",
+        "modality": "ct",
+        "notes": "Market forecast outside medical corpus scope.",
     },
     {
-        "claim": "Artificial intelligence algorithms can improve CT scan interpretation accuracy by more than 20%.",
+        "claim": "MRI scanners manufactured by Siemens are always more accurate than scanners manufactured by Philips.",
         "expected_verdict": "NOT ENOUGH INFORMATION",
         "difficulty": "hard",
-        "category": "CT AI",
-        "notes": "AI-specific performance benchmarks are unlikely in the corpus.",
+        "category": "vendor comparison",
+        "modality": "mri",
+        "notes": "Vendor accuracy comparison outside corpus.",
     },
     {
-        "claim": "CT colonoscopy has the same patient preparation requirements as traditional colonoscopy.",
-        "expected_verdict": "NOT ENOUGH INFORMATION",
-        "difficulty": "hard",
-        "category": "CT procedure",
-        "notes": "Detailed comparison of prep protocols is not in the corpus.",
-    },
-    {
-        "claim": "The specific wavelength of X-rays used in CT scanners affects image resolution in a quantifiable way.",
-        "expected_verdict": "NOT ENOUGH INFORMATION",
-        "difficulty": "hard",
-        "category": "CT physics",
-        "notes": "Technical physics of CT hardware is outside MedlinePlus scope.",
-    },
-    {
-        "claim": "CT scans were first developed in the 1950s.",
+        "claim": "The average radiologist reads more than 100 ultrasound examinations per day.",
         "expected_verdict": "NOT ENOUGH INFORMATION",
         "difficulty": "medium",
-        "category": "CT history",
-        "notes": "Historical development of CT technology is not in the corpus.",
+        "category": "workflow",
+        "modality": "ultrasound",
+        "notes": "Radiologist workload statistics outside corpus.",
     },
     {
-        "claim": "The average radiologist reads more than 100 CT scans per day.",
+        "claim": "The price of a mammography machine in Europe increased by 12 percent in 2025.",
         "expected_verdict": "NOT ENOUGH INFORMATION",
-        "difficulty": "medium",
-        "category": "CT workflow",
-        "notes": "Radiologist workload statistics are not covered in the corpus.",
+        "difficulty": "easy",
+        "category": "market",
+        "modality": "xray",
+        "notes": "Price/market claim outside corpus.",
     },
     {
-        "claim": "Photon-counting CT detectors produce significantly lower noise than conventional detectors.",
+        "claim": "PET scanner installation costs are lower in Spain than in France.",
         "expected_verdict": "NOT ENOUGH INFORMATION",
         "difficulty": "hard",
-        "category": "CT technology",
-        "notes": "Photon-counting CT is a specialized hardware topic beyond MedlinePlus.",
+        "category": "economics",
+        "modality": "nuclear",
+        "notes": "Country-specific cost comparison outside corpus.",
+    },
+    {
+        "claim": "A new artificial intelligence algorithm improves CT interpretation accuracy by exactly 23 percent.",
+        "expected_verdict": "NOT ENOUGH INFORMATION",
+        "difficulty": "hard",
+        "category": "AI performance",
+        "modality": "ct",
+        "notes": "Specific AI performance benchmark not generally in corpus.",
+    },
+    {
+        "claim": "The exact wavelength used in every hospital X-ray machine determines image resolution linearly.",
+        "expected_verdict": "NOT ENOUGH INFORMATION",
+        "difficulty": "hard",
+        "category": "physics",
+        "modality": "xray",
+        "notes": "Highly technical universal physics claim.",
+    },
+    {
+        "claim": "The first clinical ultrasound scanner was introduced in exactly 1958.",
+        "expected_verdict": "NOT ENOUGH INFORMATION",
+        "difficulty": "medium",
+        "category": "history",
+        "modality": "ultrasound",
+        "notes": "Historical date likely outside corpus.",
+    },
+    {
+        "claim": "The average waiting time for MRI in public hospitals is less than 10 days worldwide.",
+        "expected_verdict": "NOT ENOUGH INFORMATION",
+        "difficulty": "medium",
+        "category": "workflow",
+        "modality": "mri",
+        "notes": "Global waiting-time statistic outside corpus.",
+    },
+    {
+        "claim": "SPECT imaging is more cost-effective than PET imaging in all cancer patients.",
+        "expected_verdict": "NOT ENOUGH INFORMATION",
+        "difficulty": "hard",
+        "category": "economics",
+        "modality": "nuclear",
+        "notes": "Absolute cost-effectiveness comparison outside corpus.",
     },
 ]
 
 
-# ── Utility functions ─────────────────────────────────────────────────
-
 def get_by_verdict(verdict: str) -> list[dict]:
-    """Return all claims with a given expected verdict."""
     return [c for c in EVALUATION_CLAIMS if c["expected_verdict"] == verdict]
 
 
 def get_by_difficulty(difficulty: str) -> list[dict]:
-    """Return all claims with a given difficulty level."""
     return [c for c in EVALUATION_CLAIMS if c["difficulty"] == difficulty]
+
+
+def get_by_modality(modality: str) -> list[dict]:
+    return [c for c in EVALUATION_CLAIMS if c.get("modality") == modality]
 
 
 def print_summary():
     from collections import Counter
-    verdicts    = Counter(c["expected_verdict"] for c in EVALUATION_CLAIMS)
-    difficulties = Counter(c["difficulty"] for c in EVALUATION_CLAIMS)
-    categories  = Counter(c["category"] for c in EVALUATION_CLAIMS)
 
-    print(f"\n{'='*55}")
-    print(f"  EVALUATION DATASET SUMMARY")
-    print(f"{'='*55}")
+    verdicts = Counter(c["expected_verdict"] for c in EVALUATION_CLAIMS)
+    difficulties = Counter(c["difficulty"] for c in EVALUATION_CLAIMS)
+    categories = Counter(c["category"] for c in EVALUATION_CLAIMS)
+    modalities = Counter(c.get("modality", "unknown") for c in EVALUATION_CLAIMS)
+
+    print(f"\n{'=' * 60}")
+    print("  MULTIMODAL EVALUATION DATASET SUMMARY")
+    print(f"{'=' * 60}")
     print(f"  Total claims: {len(EVALUATION_CLAIMS)}")
-    print(f"\n  By verdict:")
-    for v, n in verdicts.items():
-        print(f"    {v:<30} {n:>3}")
-    print(f"\n  By difficulty:")
-    for d, n in difficulties.items():
-        print(f"    {d:<10} {n:>3}")
-    print(f"\n  By category:")
-    for cat, n in sorted(categories.items(), key=lambda x: -x[1]):
-        print(f"    {cat:<30} {n:>3}")
-    print(f"{'='*55}\n")
+
+    print("\n  By verdict:")
+    for verdict, n in verdicts.items():
+        print(f"    {verdict:<30} {n:>3}")
+
+    print("\n  By difficulty:")
+    for difficulty, n in difficulties.items():
+        print(f"    {difficulty:<30} {n:>3}")
+
+    print("\n  By modality:")
+    for modality, n in modalities.items():
+        print(f"    {modality:<30} {n:>3}")
+
+    print("\n  By category:")
+    for category, n in sorted(categories.items(), key=lambda x: -x[1]):
+        print(f"    {category:<30} {n:>3}")
+
+    print(f"{'=' * 60}\n")
 
 
 if __name__ == "__main__":
