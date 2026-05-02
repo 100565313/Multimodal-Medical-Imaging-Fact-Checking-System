@@ -1,13 +1,14 @@
 """
 rag_pipeline.py — Core RAG pipeline for multimodal medical imaging fact-checking.
 
+Version without reranking.
+
 Main retrieval strategy:
 - Detect modality from the claim.
 - Retrieve candidates from MedlinePlus and PubMed separately.
-- Merge and rerank candidates.
+- Merge candidates.
+- Sort candidates only by original semantic similarity score.
 - Return the final top-K evidence chunks.
-
-This avoids one source dominating the retrieval results.
 """
 
 import os
@@ -244,24 +245,6 @@ class FactCheckPipeline:
             ],
         }.get(modality, [])
 
-    def chunk_mentions_modality(self, chunk: dict, modalities: list[str]) -> bool:
-        if not modalities:
-            return True
-
-        text = " ".join([
-            chunk.get("title", ""),
-            chunk.get("section", ""),
-            chunk.get("text", ""),
-            str(chunk.get("mesh_terms", "")),
-        ]).lower()
-
-        for modality in modalities:
-            for keyword in self.modality_keywords(modality):
-                if re.search(rf"\b{re.escape(keyword)}\b", text):
-                    return True
-
-        return False
-
     # ─────────────────────────────────────────────────────────────
     # Retrieval
     # ─────────────────────────────────────────────────────────────
@@ -301,7 +284,10 @@ class FactCheckPipeline:
         modality: str | None = None,
         source: str | None = None,
     ) -> list[dict]:
-        where_filter = self._build_where_filter(modality=modality, source=source)
+        where_filter = self._build_where_filter(
+            modality=modality,
+            source=source,
+        )
 
         try:
             results = self.collection.query(
@@ -353,46 +339,6 @@ class FactCheckPipeline:
 
         return unique
 
-    def _rerank_candidates(
-        self,
-        candidates: list[dict],
-        modalities: list[str],
-    ) -> list[dict]:
-        reranked = []
-
-        for chunk in candidates:
-            if modalities and not self.chunk_mentions_modality(chunk, modalities):
-                continue
-
-            score = chunk.get("score", 0.0)
-            boost = 0.0
-
-            title = chunk.get("title", "").lower()
-            section = chunk.get("section", "").lower()
-            text = chunk.get("text", "").lower()
-
-            for modality in modalities:
-                for keyword in self.modality_keywords(modality):
-                    escaped = re.escape(keyword)
-
-                    if re.search(rf"\b{escaped}\b", title):
-                        boost += 0.06
-
-                    if re.search(rf"\b{escaped}\b", section):
-                        boost += 0.03
-
-                    if re.search(rf"\b{escaped}\b", text[:800]):
-                        boost += 0.02
-
-            chunk["rerank_score"] = score + boost
-            reranked.append(chunk)
-
-        return sorted(
-            reranked,
-            key=lambda x: x.get("rerank_score", x.get("score", 0)),
-            reverse=True,
-        )
-
     def _balanced_source_retrieval(
         self,
         query_vector: list[float],
@@ -405,17 +351,14 @@ class FactCheckPipeline:
         For each modality:
         - retrieve from MedlinePlus
         - retrieve from PubMed
-        - also allow fallback full-source retrieval
+        - allow fallback searches if not enough candidates are found.
 
-        This avoids MedlinePlus dominating semi-technical queries and gives
-        PubMed a fair chance without hard-coded technical keywords.
+        This avoids one source dominating the retrieval results.
         """
 
         sources = ["medlineplus", "pubmed"]
         all_candidates = []
 
-        # Case 1: no modality detected.
-        # Query each source over the full corpus.
         if not modalities:
             for source in sources:
                 all_candidates.extend(
@@ -427,7 +370,6 @@ class FactCheckPipeline:
                     )
                 )
 
-            # Safety fallback: if source-specific retrieval returns nothing.
             if not all_candidates:
                 all_candidates.extend(
                     self._query_collection(
@@ -440,8 +382,6 @@ class FactCheckPipeline:
 
             return self._deduplicate_candidates(all_candidates)
 
-        # Case 2: one or more modalities detected.
-        # Query each modality-source pair.
         for modality in modalities:
             for source in sources:
                 all_candidates.extend(
@@ -453,8 +393,6 @@ class FactCheckPipeline:
                     )
                 )
 
-        # Fallback 1:
-        # If modality-source retrieval is poor, query each modality without source.
         if len(all_candidates) < self.top_k:
             for modality in modalities:
                 all_candidates.extend(
@@ -466,8 +404,6 @@ class FactCheckPipeline:
                     )
                 )
 
-        # Fallback 2:
-        # If still poor, query each source without modality.
         if len(all_candidates) < self.top_k:
             for source in sources:
                 all_candidates.extend(
@@ -479,8 +415,6 @@ class FactCheckPipeline:
                     )
                 )
 
-        # Fallback 3:
-        # Last resort: full corpus.
         if len(all_candidates) < self.top_k:
             all_candidates.extend(
                 self._query_collection(
@@ -508,19 +442,13 @@ class FactCheckPipeline:
             candidate_k=candidate_k,
         )
 
-        candidates = self._rerank_candidates(
+        # NO RERANKING:
+        # Candidates are sorted only by their original semantic similarity score.
+        candidates = sorted(
             raw_candidates,
-            modalities=modalities,
+            key=lambda x: x.get("score", 0),
+            reverse=True,
         )
-
-        # If lexical modality filtering removed everything, do not fail.
-        # Use raw candidates sorted by semantic similarity.
-        if not candidates:
-            candidates = sorted(
-                raw_candidates,
-                key=lambda x: x.get("score", 0),
-                reverse=True,
-            )
 
         selected = candidates[:self.top_k]
         scores = [chunk.get("score", 0.0) for chunk in selected]
@@ -530,7 +458,6 @@ class FactCheckPipeline:
             for chunk in selected:
                 print(
                     f"  score={chunk.get('score', 0):.3f} | "
-                    f"rerank={chunk.get('rerank_score', chunk.get('score', 0)):.3f} | "
                     f"{chunk.get('modality', '')} | "
                     f"{chunk.get('source', '')} | "
                     f"{chunk.get('title', '')[:55]} | "
