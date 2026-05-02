@@ -1,5 +1,13 @@
 """
 rag_pipeline.py — Core RAG pipeline for multimodal medical imaging fact-checking.
+
+Main retrieval strategy:
+- Detect modality from the claim.
+- Retrieve candidates from MedlinePlus and PubMed separately.
+- Merge and rerank candidates.
+- Return the final top-K evidence chunks.
+
+This avoids one source dominating the retrieval results.
 """
 
 import os
@@ -130,13 +138,11 @@ class FactCheckPipeline:
         if self.verbose:
             print("Embedding model ready.")
 
+    # ─────────────────────────────────────────────────────────────
+    # Modality detection
+    # ─────────────────────────────────────────────────────────────
+
     def detect_modalities(self, claim: str) -> list[str]:
-        """
-        Regex-based modality detection.
-        Avoids false positives such as:
-        - "detect" containing "ct"
-        - "compete" containing "pet"
-        """
         claim_lower = claim.lower()
 
         patterns = {
@@ -178,6 +184,7 @@ class FactCheckPipeline:
                 r"\bspect\b",
                 r"\bradionuclide\b",
                 r"\bpositron emission tomography\b",
+                r"\bbone scan(s)?\b",
             ],
         }
 
@@ -194,24 +201,46 @@ class FactCheckPipeline:
     def modality_keywords(self, modality: str) -> list[str]:
         return {
             "ct": [
-                "ct", "ct scan", "computed tomography", "cat scan",
-                "tomography, x-ray computed", "x-ray computed",
+                "ct",
+                "ct scan",
+                "computed tomography",
+                "cat scan",
+                "tomography, x-ray computed",
+                "x-ray computed",
             ],
             "mri": [
-                "mri", "magnetic resonance", "magnetic resonance imaging",
+                "mri",
+                "magnetic resonance",
+                "magnetic resonance imaging",
             ],
             "ultrasound": [
-                "ultrasound", "ultrasonography", "sonography", "sonogram",
-                "echocardiography", "echocardiogram",
+                "ultrasound",
+                "ultrasonography",
+                "sonography",
+                "sonogram",
+                "echocardiography",
+                "echocardiogram",
             ],
             "xray": [
-                "x-ray", "x ray", "xray", "radiography", "radiograph",
-                "mammography", "fluoroscopy",
+                "x-ray",
+                "x ray",
+                "xray",
+                "radiography",
+                "radiograph",
+                "mammography",
+                "fluoroscopy",
             ],
             "nuclear": [
-                "pet", "pet scan", "pet/ct", "nuclear", "nuclear medicine",
-                "scintigraphy", "spect", "radionuclide",
+                "pet",
+                "pet scan",
+                "pet/ct",
+                "nuclear",
+                "nuclear medicine",
+                "scintigraphy",
+                "spect",
+                "radionuclide",
                 "positron emission tomography",
+                "bone scan",
             ],
         }.get(modality, [])
 
@@ -233,6 +262,10 @@ class FactCheckPipeline:
 
         return False
 
+    # ─────────────────────────────────────────────────────────────
+    # Retrieval
+    # ─────────────────────────────────────────────────────────────
+
     def _encode_claim(self, claim: str) -> list[float]:
         return self.embed_model.encode(
             claim,
@@ -240,28 +273,53 @@ class FactCheckPipeline:
             convert_to_numpy=True,
         ).tolist()
 
+    def _build_where_filter(
+        self,
+        modality: str | None = None,
+        source: str | None = None,
+    ) -> dict | None:
+        conditions = []
+
+        if modality:
+            conditions.append({"modality": modality})
+
+        if source:
+            conditions.append({"source": source})
+
+        if not conditions:
+            return None
+
+        if len(conditions) == 1:
+            return conditions[0]
+
+        return {"$and": conditions}
+
     def _query_collection(
         self,
         query_vector: list[float],
         n_results: int,
         modality: str | None = None,
+        source: str | None = None,
     ) -> list[dict]:
-        where_filter = {"modality": modality} if modality else None
+        where_filter = self._build_where_filter(modality=modality, source=source)
 
-        results = self.collection.query(
-            query_embeddings=[query_vector],
-            n_results=n_results,
-            include=["documents", "metadatas", "distances"],
-            where=where_filter,
-        )
+        try:
+            results = self.collection.query(
+                query_embeddings=[query_vector],
+                n_results=n_results,
+                include=["documents", "metadatas", "distances"],
+                where=where_filter,
+            )
+        except Exception:
+            return []
 
         candidates = []
 
-        for doc, meta, dist in zip(
-            results["documents"][0],
-            results["metadatas"][0],
-            results["distances"][0],
-        ):
+        docs = results.get("documents", [[]])[0]
+        metas = results.get("metadatas", [[]])[0]
+        dists = results.get("distances", [[]])[0]
+
+        for doc, meta, dist in zip(docs, metas, dists):
             score = round(1 - dist, 4)
 
             if score < self.min_score:
@@ -274,6 +332,26 @@ class FactCheckPipeline:
             })
 
         return candidates
+
+    def _deduplicate_candidates(self, candidates: list[dict]) -> list[dict]:
+        seen = set()
+        unique = []
+
+        for chunk in candidates:
+            key = (
+                chunk.get("url", ""),
+                chunk.get("title", ""),
+                chunk.get("section", ""),
+                chunk.get("text", "")[:160],
+            )
+
+            if key in seen:
+                continue
+
+            seen.add(key)
+            unique.append(chunk)
+
+        return unique
 
     def _rerank_candidates(
         self,
@@ -303,7 +381,7 @@ class FactCheckPipeline:
                     if re.search(rf"\b{escaped}\b", section):
                         boost += 0.03
 
-                    if re.search(rf"\b{escaped}\b", text[:500]):
+                    if re.search(rf"\b{escaped}\b", text[:800]):
                         boost += 0.02
 
             chunk["rerank_score"] = score + boost
@@ -315,6 +393,106 @@ class FactCheckPipeline:
             reverse=True,
         )
 
+    def _balanced_source_retrieval(
+        self,
+        query_vector: list[float],
+        modalities: list[str],
+        candidate_k: int,
+    ) -> list[dict]:
+        """
+        Balanced retrieval by source.
+
+        For each modality:
+        - retrieve from MedlinePlus
+        - retrieve from PubMed
+        - also allow fallback full-source retrieval
+
+        This avoids MedlinePlus dominating semi-technical queries and gives
+        PubMed a fair chance without hard-coded technical keywords.
+        """
+
+        sources = ["medlineplus", "pubmed"]
+        all_candidates = []
+
+        # Case 1: no modality detected.
+        # Query each source over the full corpus.
+        if not modalities:
+            for source in sources:
+                all_candidates.extend(
+                    self._query_collection(
+                        query_vector=query_vector,
+                        n_results=candidate_k,
+                        modality=None,
+                        source=source,
+                    )
+                )
+
+            # Safety fallback: if source-specific retrieval returns nothing.
+            if not all_candidates:
+                all_candidates.extend(
+                    self._query_collection(
+                        query_vector=query_vector,
+                        n_results=candidate_k,
+                        modality=None,
+                        source=None,
+                    )
+                )
+
+            return self._deduplicate_candidates(all_candidates)
+
+        # Case 2: one or more modalities detected.
+        # Query each modality-source pair.
+        for modality in modalities:
+            for source in sources:
+                all_candidates.extend(
+                    self._query_collection(
+                        query_vector=query_vector,
+                        n_results=candidate_k,
+                        modality=modality,
+                        source=source,
+                    )
+                )
+
+        # Fallback 1:
+        # If modality-source retrieval is poor, query each modality without source.
+        if len(all_candidates) < self.top_k:
+            for modality in modalities:
+                all_candidates.extend(
+                    self._query_collection(
+                        query_vector=query_vector,
+                        n_results=candidate_k,
+                        modality=modality,
+                        source=None,
+                    )
+                )
+
+        # Fallback 2:
+        # If still poor, query each source without modality.
+        if len(all_candidates) < self.top_k:
+            for source in sources:
+                all_candidates.extend(
+                    self._query_collection(
+                        query_vector=query_vector,
+                        n_results=candidate_k,
+                        modality=None,
+                        source=source,
+                    )
+                )
+
+        # Fallback 3:
+        # Last resort: full corpus.
+        if len(all_candidates) < self.top_k:
+            all_candidates.extend(
+                self._query_collection(
+                    query_vector=query_vector,
+                    n_results=candidate_k,
+                    modality=None,
+                    source=None,
+                )
+            )
+
+        return self._deduplicate_candidates(all_candidates)
+
     def retrieve(self, claim: str) -> tuple[list[dict], list[float]]:
         query_vector = self._encode_claim(claim)
         modalities = self.detect_modalities(claim)
@@ -322,135 +500,29 @@ class FactCheckPipeline:
         if self.verbose:
             print(f"[retrieval] modalities: {modalities or 'none'}")
 
-        candidate_k = max(self.top_k * 6, 30)
+        candidate_k = max(self.top_k * 5, 25)
 
-        if not modalities:
-            raw_candidates = self._query_collection(
-                query_vector=query_vector,
-                n_results=candidate_k,
-                modality=None,
+        raw_candidates = self._balanced_source_retrieval(
+            query_vector=query_vector,
+            modalities=modalities,
+            candidate_k=candidate_k,
+        )
+
+        candidates = self._rerank_candidates(
+            raw_candidates,
+            modalities=modalities,
+        )
+
+        # If lexical modality filtering removed everything, do not fail.
+        # Use raw candidates sorted by semantic similarity.
+        if not candidates:
+            candidates = sorted(
+                raw_candidates,
+                key=lambda x: x.get("score", 0),
+                reverse=True,
             )
 
-            selected = self._rerank_candidates(raw_candidates, [])[:self.top_k]
-
-        elif len(modalities) == 1:
-            modality = modalities[0]
-
-            raw_candidates = self._query_collection(
-                query_vector=query_vector,
-                n_results=candidate_k,
-                modality=modality,
-            )
-
-            candidates = self._rerank_candidates(raw_candidates, [modality])
-
-            if not candidates:
-                if self.verbose:
-                    print("[retrieval] lexical filter empty; using raw modality candidates")
-
-                candidates = sorted(
-                    raw_candidates,
-                    key=lambda x: x.get("score", 0),
-                    reverse=True,
-                )
-
-            if not candidates:
-                if self.verbose:
-                    print("[retrieval] modality search empty; fallback to full corpus")
-
-                raw_candidates = self._query_collection(
-                    query_vector=query_vector,
-                    n_results=candidate_k,
-                    modality=None,
-                )
-
-                candidates = sorted(
-                    raw_candidates,
-                    key=lambda x: x.get("score", 0),
-                    reverse=True,
-                )
-
-            selected = candidates[:self.top_k]
-
-        else:
-            per_modality_k = max(1, self.top_k // len(modalities))
-            selected = []
-            seen = set()
-
-            for modality in modalities:
-                raw_candidates = self._query_collection(
-                    query_vector=query_vector,
-                    n_results=candidate_k,
-                    modality=modality,
-                )
-
-                candidates = self._rerank_candidates(raw_candidates, [modality])
-
-                if not candidates:
-                    candidates = sorted(
-                        raw_candidates,
-                        key=lambda x: x.get("score", 0),
-                        reverse=True,
-                    )
-
-                picked = 0
-
-                for chunk in candidates:
-                    key = (
-                        chunk.get("url", ""),
-                        chunk.get("title", ""),
-                        chunk.get("section", ""),
-                        chunk.get("text", "")[:100],
-                    )
-
-                    if key in seen:
-                        continue
-
-                    selected.append(chunk)
-                    seen.add(key)
-                    picked += 1
-
-                    if picked >= per_modality_k:
-                        break
-
-            if len(selected) < self.top_k:
-                all_candidates = []
-
-                for modality in modalities:
-                    raw_candidates = self._query_collection(
-                        query_vector=query_vector,
-                        n_results=candidate_k,
-                        modality=modality,
-                    )
-                    all_candidates.extend(
-                        self._rerank_candidates(raw_candidates, [modality])
-                    )
-
-                all_candidates = sorted(
-                    all_candidates,
-                    key=lambda x: x.get("rerank_score", x.get("score", 0)),
-                    reverse=True,
-                )
-
-                for chunk in all_candidates:
-                    key = (
-                        chunk.get("url", ""),
-                        chunk.get("title", ""),
-                        chunk.get("section", ""),
-                        chunk.get("text", "")[:100],
-                    )
-
-                    if key in seen:
-                        continue
-
-                    selected.append(chunk)
-                    seen.add(key)
-
-                    if len(selected) >= self.top_k:
-                        break
-
-            selected = selected[:self.top_k]
-
+        selected = candidates[:self.top_k]
         scores = [chunk.get("score", 0.0) for chunk in selected]
 
         if self.verbose:
@@ -458,6 +530,7 @@ class FactCheckPipeline:
             for chunk in selected:
                 print(
                     f"  score={chunk.get('score', 0):.3f} | "
+                    f"rerank={chunk.get('rerank_score', chunk.get('score', 0)):.3f} | "
                     f"{chunk.get('modality', '')} | "
                     f"{chunk.get('source', '')} | "
                     f"{chunk.get('title', '')[:55]} | "
@@ -465,6 +538,10 @@ class FactCheckPipeline:
                 )
 
         return selected, scores
+
+    # ─────────────────────────────────────────────────────────────
+    # LLM generation
+    # ─────────────────────────────────────────────────────────────
 
     def generate(self, claim: str, chunks: list[dict]) -> str:
         user_prompt = build_user_prompt(claim, chunks)
@@ -544,6 +621,7 @@ if __name__ == "__main__":
         "Ultrasound uses sound waves to create images.",
         "X-rays use magnetic fields.",
         "PET scans use radioactive tracers.",
+        "In CT imaging, water is used as a reference with value 0, and air has a value close to -1000.",
     ]
 
     for claim in test_claims:
