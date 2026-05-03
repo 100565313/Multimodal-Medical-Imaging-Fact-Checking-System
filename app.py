@@ -38,6 +38,10 @@ html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
 .medcheck-title { font-family: 'DM Serif Display', serif; font-size: 2.6rem; font-weight: 400; color: #0f172a; letter-spacing: -0.02em; line-height: 1; }
 .medcheck-subtitle { font-size: 0.85rem; font-weight: 400; color: #64748b; letter-spacing: 0.08em; text-transform: uppercase; }
 .medcheck-divider { width: 100%; height: 1px; background: linear-gradient(90deg, #0f172a 0%, #e2e8f0 60%); margin: 1rem 0 2rem; }
+.header-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 1.25rem; }
+.medical-warning { background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; border-radius: 10px; padding: 0.75rem 1rem; font-size: 0.82rem; line-height: 1.45; max-width: 420px; box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04); }
+.team-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 0.8rem 0.9rem; margin-bottom: 1.2rem; }
+.team-name { font-size: 0.78rem; color: #334155; line-height: 1.7; }
 
 .verdict-card { border-radius: 12px; padding: 1.5rem 2rem; margin: 1.5rem 0; border-left: 5px solid; animation: fadeSlideIn 0.4s ease-out; }
 .verdict-true { background: #f0fdf4; border-color: #16a34a; }
@@ -73,6 +77,7 @@ html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
 .reasoning-block { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 1rem 1.25rem; font-size: 0.875rem; line-height: 1.7; color: #475569; }
 
 .stats-pill { display: inline-block; font-family: 'DM Mono', monospace; font-size: 0.72rem; background: #f1f5f9; color: #475569; padding: 3px 10px; border-radius: 20px; margin-right: 6px; margin-bottom: 6px; }
+.confidence-pill { display: inline-block; font-family: 'DM Mono', monospace; font-size: 0.72rem; background: #ecfeff; color: #155e75; padding: 3px 10px; border-radius: 20px; margin-right: 6px; margin-bottom: 6px; }
 
 .modality-pill { display: inline-block; font-family: 'DM Mono', monospace; font-size: 0.7rem; background: #eef2ff; color: #3730a3; padding: 3px 9px; border-radius: 20px; margin-right: 5px; margin-bottom: 5px; }
 
@@ -97,8 +102,14 @@ html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
 
 # ── Pipeline init ─────────────────────────────────────────────────────
 @st.cache_resource(show_spinner=False)
-def load_pipeline(top_k, min_score):
-    return FactCheckPipeline(verbose=False, top_k=top_k, min_score=min_score)
+def load_pipeline(top_k, min_score, retrieval_strategy, multilingual):
+    return FactCheckPipeline(
+        verbose=False,
+        top_k=top_k,
+        min_score=min_score,
+        retrieval_strategy=retrieval_strategy,
+        multilingual=multilingual,
+    )
 
 
 # ── Helpers ───────────────────────────────────────────────────────────
@@ -149,9 +160,27 @@ with st.sidebar:
     </div>
     """, unsafe_allow_html=True)
 
+    st.markdown("""
+    <div class="team-card">
+        <div class="sidebar-label" style="margin-bottom:0.35rem">Team</div>
+        <div class="team-name">Irene Alférez Gómez</div>
+        <div class="team-name">Mónica Higueras García</div>
+        <div class="team-name">Elena Navarro Alfaro</div>
+    </div>
+    """, unsafe_allow_html=True)
+
     st.markdown('<div class="sidebar-label">Retrieval settings</div>', unsafe_allow_html=True)
     top_k = st.slider("Chunks to retrieve (K)", min_value=1, max_value=10, value=5, step=1)
     min_score = st.slider("Min similarity score", min_value=0.0, max_value=1.0, value=0.25, step=0.05)
+
+
+    # Fixed best-performing retrieval configuration.
+    # The user cannot change this in the demo to avoid accidental evaluation/demo drift.
+    strategy_label = "Hybrid + Rerank"
+    retrieval_strategy = "hybrid_rerank"
+
+    # Fixed multilingual support for the final demo.
+    multilingual = True
 
     st.markdown('<div class="sidebar-label" style="margin-top:1rem">Model</div>', unsafe_allow_html=True)
     st.markdown("""
@@ -216,9 +245,16 @@ with st.sidebar:
 
 # ── Main header ───────────────────────────────────────────────────────
 st.markdown("""
-<div class="medcheck-header">
-    <div class="medcheck-title">MedCheck</div>
-    <div class="medcheck-subtitle">Multimodal Medical Imaging Fact Verification</div>
+<div class="header-row">
+    <div>
+        <div class="medcheck-header">
+            <div class="medcheck-title">MedCheck</div>
+            <div class="medcheck-subtitle">Multimodal Medical Imaging Fact Verification</div>
+        </div>
+    </div>
+    <div class="medical-warning">
+        ⚠️ <b>AI-based support tool.</b> For medical decisions, always consult a healthcare professional.
+    </div>
 </div>
 <div class="medcheck-divider"></div>
 """, unsafe_allow_html=True)
@@ -226,11 +262,12 @@ st.markdown("""
 
 # ── Load pipeline ─────────────────────────────────────────────────────
 try:
-    pipeline = load_pipeline(top_k, min_score)
+    pipeline = load_pipeline(top_k, min_score, retrieval_strategy, multilingual)
 
-    st.markdown("""
+    st.markdown(f"""
     <div style='margin-bottom:1.5rem'>
         <span class="stats-pill">● System ready</span>
+        <span class="stats-pill">Hybrid + Rerank</span>
         <span class="stats-pill">MedlinePlus + PubMed</span>
         <span class="stats-pill">ChromaDB · cosine</span>
         <span class="stats-pill">all-MiniLM-L6-v2</span>
@@ -248,10 +285,10 @@ except Exception as e:
 examples = [
     "CT scans use ionizing radiation",
     "MRI does not use ionizing radiation",
-    "Ultrasound uses sound waves to create images",
-    "Mammography is an X-ray imaging test",
+    "La resonancia magnética no utiliza radiación ionizante",
+    "La ecografía utiliza ondas sonoras para crear imágenes",
     "PET scans use radioactive tracers",
-    "MRI and CT are the same procedure",
+    "Las radiografías usan campos magnéticos",
 ]
 
 cols = st.columns(len(examples))
@@ -271,7 +308,7 @@ with st.form(key="claim_form", clear_on_submit=False):
         claim = st.text_input(
             label="claim_input",
             label_visibility="collapsed",
-            placeholder="Enter a medical imaging claim…",
+            placeholder="Enter a medical imaging claim in English or Spanish…",
             value=st.session_state.get("prefill", ""),
         )
 
@@ -341,14 +378,12 @@ if result:
         """, unsafe_allow_html=True)
 
     latency = f"{result.latency_s:.1f}s"
-    n_retrieved = len(result.retrieved)
-    top_score = f"{result.retrieval_scores[0]:.3f}" if result.retrieval_scores else "—"
+    confidence_score = getattr(result, "confidence_score", 0.0)
 
     st.markdown(f"""
     <div style="margin-bottom:1rem">
         <span class="stats-pill">⏱ {latency}</span>
-        <span class="stats-pill">{n_retrieved} chunks retrieved</span>
-        <span class="stats-pill">top score {top_score}</span>
+        <span class="confidence-pill">confidence {confidence_score:.3f}</span>
     </div>
     """, unsafe_allow_html=True)
 
@@ -418,6 +453,12 @@ if result:
             """, unsafe_allow_html=True)
 
     with col_reas:
+        if getattr(result, "summary", ""):
+            st.markdown('<div class="section-header">Data summary</div>', unsafe_allow_html=True)
+            st.markdown(f"""
+            <div class="reasoning-block">{result.summary}</div>
+            """, unsafe_allow_html=True)
+
         st.markdown('<div class="section-header">Reasoning summary</div>', unsafe_allow_html=True)
 
         if result.reasoning:

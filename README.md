@@ -1,115 +1,196 @@
-# CT Corpus Collector
+# Multimodal Medical Imaging Fact-Checking System (RAG)
 
-Recolector robusto de artículos sobre TC (Tomografía Computarizada) para
-el sistema de fact-checking RAG del proyecto NLP — Master ML for Health, UC3M.
+This project presents a Retrieval-Augmented Generation (RAG) system designed for the verification of medical imaging claims using curated biomedical evidence.
 
-## Estructura del proyecto
+It has been developed within the context of the Master's Degree in Machine Learning for Health (UC3M), focusing on reducing hallucinations in Large Language Models (LLMs) when applied to specialized clinical domains.
 
-```
-corpus_collector/
-├── config.py                  # ← Todos los parámetros configurables
-├── utils.py                   # ← Logging, HTTP robusto, dataclass Article
-├── scraper_medlineplus.py     # ← Scraper web con BFS
-├── scraper_openi.py           # ← Colector API JSON
-├── collector.py               # ← Orquestador + estadísticas
-├── requirements.txt
-└── output/
-    ├── corpus_ct.jsonl        # ← Corpus final (1 artículo por línea)
-    └── collector.log          # ← Log completo
-```
+---
 
-## Instalación
+## 1. Introduction
 
-```bash
-pip install -r requirements.txt
-```
+Fact-checking in medical imaging is particularly challenging due to the technical nature of the domain and the risk of unreliable outputs from generative models.
 
-## Uso
+This system addresses these challenges by:
+- Restricting the LLM to evidence retrieved from a curated corpus
+- Enforcing a structured reasoning process
+- Providing transparent outputs with traceable sources
+- Supporting multilingual input (English and Spanish)
 
-```bash
-# Recolectar todo (MedlinePlus + Open-i)
-python collector.py
+---
 
-# Solo MedlinePlus
-python collector.py --source medline
+## 2. System Architecture
 
-# Solo Open-i
-python collector.py --source openi
+The system follows a modular pipeline:
 
-# Cambiar límites (ej: 100 MedlinePlus + 400 Open-i)
-python collector.py --max-medline 100 --max-openi 400
+User Claim  
+→ Language Detection and Translation (optional)  
+→ Retrieval (Dense / BM25 / Hybrid)  
+→ Modality-aware Filtering and Reranking  
+→ LLM-based Fact-Checking  
+→ Confidence Score Estimation  
+→ Final Output (Verdict + Explanation + Evidence + Sources)
 
-# Ver estadísticas del corpus ya recolectado
-python collector.py --stats
+---
 
-# Validar integridad del JSONL
-python collector.py --validate
-```
+## 3. Project Structure
 
-## Formato del corpus (JSONL)
+.
+├── app.py                     # User interface (Streamlit)  
+├── rag_pipeline.py            # Core pipeline (retrieval, generation, scoring)  
+├── prompts.py                 # Prompt design and output parsing  
+├── translation.py             # Multilingual processing  
+├── evaluate.py                # Evaluation pipeline  
+├── evaluation_dataset.py      # Benchmark dataset  
+├── indexer.py                 # Corpus chunking and embedding  
+├── collector.py               # Corpus collection orchestrator  
+├── scraper_pubmed.py          # PubMed data extraction  
+├── scrapy_medline.py          # MedlinePlus web crawler  
+├── config.py                  # Global configuration parameters  
+├── utils.py                   # Shared utilities and data structures  
+└── output/                    # Generated data (corpus, embeddings, results)
 
-Cada línea es un JSON con esta estructura:
+---
 
-```json
-{
-  "uid":        "pmc_PMC1234567",
-  "source":     "openi_pmc",
-  "url":        "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC1234567/",
-  "title":      "CT findings in pulmonary embolism",
-  "abstract":   "Background: ... Methods: ... Results: ...",
-  "sections":   [],
-  "modality":   "ct",
-  "pmid":       "12345678",
-  "pmc_id":     "PMC1234567",
-  "mesh_terms": ["Tomography, X-Ray Computed", "Pulmonary Embolism"],
-  "figures":    [{"url": "...", "caption": "..."}],
-  "query_used": "CT scan chest pulmonary"
-}
-```
+## 4. Corpus Construction
 
-Para artículos de MedlinePlus, `sections` está poblado y `abstract` está vacío:
+The system relies on a curated corpus of medical imaging documents obtained from:
 
-```json
-{
-  "uid":      "mpl_a1b2c3d4e5f6",
-  "source":   "medlineplus",
-  "url":      "https://medlineplus.gov/ency/article/003330.htm",
-  "title":    "CT scan",
-  "abstract": "",
-  "sections": [
-    {"heading": "How the test is performed", "text": "You will be asked to..."},
-    {"heading": "Risks",                     "text": "CT scans do use radiation..."}
-  ],
-  "modality": "ct",
-  "pmid":     "",
-  "pmc_id":   ""
-}
-```
+- MedlinePlus (patient-oriented, structured content)
+- PubMed (scientific articles and abstracts)
 
-## Cómo se integra con el pipeline RAG
+Each document is stored in JSONL format and includes:
+- Title
+- Abstract or structured sections
+- Imaging modality (CT, MRI, ultrasound, X-ray, nuclear)
+- Metadata (PMID, journal, publication year, etc.)
 
-```python
-import json
+The collection process enforces:
+- Minimum content quality thresholds
+- Modality relevance filtering
+- Deduplication of records
 
-# Cargar corpus
-articles = []
-with open("output/corpus_ct.jsonl") as f:
-    for line in f:
-        articles.append(json.loads(line))
+---
 
-# El campo full_text() del dataclass Article combina todas las secciones
-# en un texto continuo listo para chunking y embeddings.
+## 5. Indexing and Representation
 
-# Metadatos disponibles por chunk (para trazabilidad de fuentes):
-#   source, url, title, modality, mesh_terms, pmid, pmc_id
-```
+Documents are transformed into a retrieval-ready format through:
 
-## Objetivos de recolección
+1. Text segmentation into semantic chunks
+2. Embedding using SentenceTransformers
+3. Storage in a vector database (ChromaDB)
 
-| Fuente       | Artículos objetivo | Chunks estimados |
-|---|---|---|
-| MedlinePlus  | ~150–200          | ~600–900         |
-| Open-i / PMC | ~400–600          | ~400–600         |
-| **Total**    | **~550–800**      | **~1.000–1.500** |
+Each chunk retains metadata for traceability.
 
-Rango dentro del objetivo del proyecto (200–1.000 artículos).
+---
+
+## 6. Retrieval Strategies
+
+The system supports multiple retrieval approaches:
+
+- Dense retrieval (semantic similarity)
+- BM25 (lexical matching)
+- Hybrid retrieval (combination of both)
+- Reranking based on modality relevance
+
+---
+
+## 7. Fact-Checking Module
+
+The verification step is performed by an LLM constrained through a carefully designed prompt.
+
+Key properties:
+- Uses only retrieved evidence
+- External knowledge is not allowed
+- Structured reasoning is enforced
+
+Possible outputs:
+- TRUE
+- FALSE
+- NOT ENOUGH INFORMATION
+
+A conservative strategy is applied, prioritizing NOT ENOUGH INFORMATION when evidence is insufficient.
+
+---
+
+## 8. Multilingual Support
+
+The system supports English and Spanish:
+
+- Claims are translated to English before retrieval
+- Outputs are translated back to the original language
+
+---
+
+## 9. Confidence Score
+
+A confidence score is computed based on:
+
+- Maximum retrieval score
+- Average retrieval score
+- Number of retrieved chunks
+
+This score is heuristic and not a calibrated probability.
+
+---
+
+## 10. Evaluation
+
+The system is evaluated on a balanced dataset including:
+
+- TRUE claims
+- FALSE claims
+- NOT ENOUGH INFORMATION claims
+
+Metrics:
+- Accuracy
+- Macro F1-score
+- Precision and recall per class
+
+---
+
+## 11. Limitations
+
+- Dependency on corpus quality
+- Sensitivity to retrieval errors
+- Non-calibrated confidence score
+- Limited dataset size
+
+---
+
+## 12. Future Work
+
+- Cross-encoder reranking
+- Larger corpus
+- Confidence calibration
+- Domain-specific model fine-tuning
+
+---
+
+## 13. Usage
+
+Corpus collection:
+    python collector.py
+
+Index construction:
+    python indexer.py
+
+Evaluation:
+    python evaluate.py --strategy hybrid_rerank
+
+Application:
+    streamlit run app.py
+
+---
+
+## 14. Authors
+
+- Irene Alférez Gómez  
+- Mónica Higueras García  
+- Elena Navarro Alfaro  
+
+---
+
+## 15. Disclaimer
+
+This system is intended for research purposes only.  
+It is not a medical device and must not be used for clinical decision-making.
