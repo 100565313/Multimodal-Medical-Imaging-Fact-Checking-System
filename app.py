@@ -145,8 +145,11 @@ if "history" not in st.session_state:
 if "last_result" not in st.session_state:
     st.session_state.last_result = None
 
-if "prefill" not in st.session_state:
-    st.session_state["prefill"] = ""
+if "claim_input" not in st.session_state:
+    st.session_state["claim_input"] = ""
+
+if "last_claim" not in st.session_state:
+    st.session_state.last_claim = ""
 
 
 # ── Sidebar ───────────────────────────────────────────────────────────
@@ -296,7 +299,9 @@ cols = st.columns(len(examples))
 for i, ex in enumerate(examples):
     with cols[i]:
         if st.button(ex, key=f"ex_{i}", use_container_width=True):
-            st.session_state["prefill"] = ex
+            st.session_state["claim_input"] = ex
+            st.session_state.last_result = None
+            st.session_state.last_claim = ""
             st.rerun()
 
 
@@ -309,7 +314,7 @@ with st.form(key="claim_form", clear_on_submit=False):
             label="claim_input",
             label_visibility="collapsed",
             placeholder="Enter a medical imaging claim in English or Spanish…",
-            value=st.session_state.get("prefill", ""),
+            key="claim_input",
         )
 
     with col_btn:
@@ -317,27 +322,38 @@ with st.form(key="claim_form", clear_on_submit=False):
 
 
 # ── Verification logic ────────────────────────────────────────────────
-if verify_btn and claim.strip():
-    st.session_state["prefill"] = claim.strip()
+if verify_btn:
+    current_claim = st.session_state.claim_input.strip()
 
-    with st.spinner("Retrieving evidence and verifying the claim…"):
-        try:
-            result = pipeline.verify(claim.strip())
-            st.session_state.last_result = result
-            st.session_state.history.append({
-                "claim": claim.strip(),
-                "verdict": result.verdict,
-            })
-        except Exception as e:
-            st.error(f"Verification failed: {e}")
-            st.stop()
+    if not current_claim:
+        st.warning("Please enter a claim to verify.")
+        st.session_state.last_result = None
+        st.session_state.last_claim = ""
+    else:
+        with st.spinner("Retrieving evidence and verifying the claim…"):
+            try:
+                result = pipeline.verify(current_claim)
 
-elif verify_btn and not claim.strip():
-    st.warning("Please enter a claim to verify.")
+                st.session_state.last_result = result
+                st.session_state.last_claim = current_claim
+
+                st.session_state.history.append({
+                    "claim": current_claim,
+                    "verdict": result.verdict,
+                })
+
+            except Exception as e:
+                st.error(f"Verification failed: {e}")
+                st.stop()
 
 
 # ── Results display ───────────────────────────────────────────────────
 result = st.session_state.last_result
+
+# If the user edits the input after a verification, hide the previous result
+# instead of showing an outdated verdict for a new claim.
+if result and st.session_state.get("last_claim", "") != st.session_state.get("claim_input", "").strip():
+    result = None
 
 if result:
     v = result.verdict

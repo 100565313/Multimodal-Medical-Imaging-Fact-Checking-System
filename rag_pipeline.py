@@ -713,31 +713,23 @@ class FactCheckPipeline:
 
             raw_rerank_score = score + boost
             chunk["rerank_score_raw"] = round(raw_rerank_score, 4)
+
+            # Clipping
+            clipped_score = min(raw_rerank_score, 1.0)
+
+            chunk["score"] = round(clipped_score, 4)
+
             reranked.append(chunk)
 
         if not reranked:
             return sorted(candidates, key=lambda x: x.get("score", 0), reverse=True)
 
-        # Normalize reranking scores to [0, 1].
-        # The reranker adds heuristic boosts to the original retrieval score, so
-        # raw rerank scores can be greater than 1. Min-max normalization keeps
-        # the ranking order while making the displayed scores interpretable.
-        raw_scores = [chunk.get("rerank_score_raw", 0.0) for chunk in reranked]
-        min_score = min(raw_scores)
-        max_score = max(raw_scores)
+        return sorted(
+            reranked,
+            key=lambda x: x.get("rerank_score_raw", x.get("score", 0)),
+            reverse=True,
+        )
 
-        for chunk in reranked:
-            raw_score = chunk.get("rerank_score_raw", 0.0)
-
-            if max_score > min_score:
-                normalized_score = (raw_score - min_score) / (max_score - min_score)
-            else:
-                normalized_score = 1.0
-
-            chunk["rerank_score"] = round(normalized_score, 4)
-            chunk["score"] = chunk["rerank_score"]
-
-        return sorted(reranked, key=lambda x: x.get("rerank_score", x.get("score", 0)), reverse=True)
 
     def retrieve(self, claim: str) -> tuple[list[dict], list[float]]:
         query_vector = self._encode_claim(claim)
